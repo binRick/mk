@@ -1,0 +1,92 @@
+# Work-RAM map for Mortal Kombat II (U) (V1.1), SNES, headerless SHA-1 f6aa5291759e982ea249c4b76f729ca2f4ab1cf4.
+# Offsets index the 128 KB work RAM from retro_get_memory_data (offset 0x2efc is 7E:2EFC).
+# Values are little-endian. encoding: "bin" (plain number), "bcd", or "digits" (one decimal digit per
+# width-sized cell, most significant first). signed = true reads two's complement.
+# Found with the ramsearch dev tool from states/start-*.state and checked against screenshots (Task 6 report).
+
+# Full health, read from the start state once the intro has filled the bars (both fighters, both match-ups).
+max_health = 161
+
+[p1_health]
+offset = 0x2efc
+width = 2
+encoding = "bin"
+
+[p2_health]
+offset = 0x30aa
+width = 2
+encoding = "bin"
+
+# Horizontal position in arena pixels, growing to the right. The start positions are 197 (P1) and 312 (P2).
+[p1_x]
+offset = 0x274e
+width = 2
+encoding = "bin"
+signed = true
+
+[p2_x]
+offset = 0x2750
+width = 2
+encoding = "bin"
+signed = true
+
+# Vertical position in screen pixels, growing downwards: 86 standing, about -9 at the top of a jump.
+[p1_y]
+offset = 0x0606
+width = 2
+encoding = "bin"
+signed = true
+
+[p2_y]
+offset = 0x060e
+width = 2
+encoding = "bin"
+signed = true
+
+# Rounds won in the current game. They go back to 0 once the game is over and the next screen loads.
+[p1_rounds]
+offset = 0x2f04
+width = 2
+encoding = "bin"
+
+[p2_rounds]
+offset = 0x30b2
+width = 2
+encoding = "bin"
+
+# The round clock as shown: tens digit at 0x2ed4, ones digit at 0x2ed6. It ticks every 33-41 frames.
+[timer]
+offset = 0x2ed4
+width = 2
+encoding = "digits"
+digits = 2
+
+# Fighter ids (the game's own numbering). Only the two used here were checked.
+[p1_char]
+offset = 0x2ef8
+width = 2
+encoding = "bin"
+map = { "8" = "subzero", "10" = "scorpion" }
+
+[p2_char]
+offset = 0x30a6
+width = 2
+encoding = "bin"
+map = { "8" = "subzero", "10" = "scorpion" }
+
+# The phase has no single byte. read_facts derives it from these two plus the rounds won.
+# round_state: "intro" from the start of a round's intro until the game takes input; "live" while it does
+# (including FINISH HIM); "decided" from the KO, time-out or finishing blow; "fade" between rounds;
+# "game_over" once the game has ended and the rounds won are reset.
+[round_state]
+offset = 0x2ee4
+width = 2
+encoding = "bin"
+map = { "7" = "intro", "2" = "live", "5" = "decided", "6" = "fade", "3" = "game_over" }
+
+# round_result: who won the round, or "finish_him" while the loser is dizzy in the round that decides the game.
+[round_result]
+offset = 0x327e
+width = 1
+encoding = "bin"
+map = { "0" = "undecided", "1" = "p1_won", "2" = "p2_won", "3" = "finish_him" }
