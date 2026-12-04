@@ -1,0 +1,38 @@
+[rom]
+path = "~/Downloads/Mortal Kombat II (U) (V1.1).zip"
+sha1 = "f6aa5291759e982ea249c4b76f729ca2f4ab1cf4"
+
+[core]
+path = "cores/snes9x_libretro.dylib"
+sha1 = ""
+
+[rules]
+frames_per_decision = 12
+answer_timeout_s = 20
+down_after_failures = 10
+say_max_chars = 200
+
+[dirs]
+states = "states"
+tapes = "tapes"
+renders = "renders"
+
+[players.claude]
+ai = "CLAUDE"
+model = "claude-opus-5-5"
+effort = "low"
+dir = "players/claude"
+
+[players.chatgpt]
+ai = "CHATGPT"
+model = "gpt-6.2-astra"
+effort = "low"
+dir = "players/chatgpt"
+
+[screen]
+host = "127.0.0.1"
+port = 8765
+
+[video]
+width = 1920
+height = 1080
