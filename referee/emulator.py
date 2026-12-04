@@ -59,6 +59,7 @@ class Emulator:
         self.frame_count = 0
         # After load_state: the saved frame (width, height, rgb24), shown until the next step.
         self._restored: tuple[int, int, bytes] | None = None
+        self._power_on_state = self.save_state()
 
     @property
     def width(self) -> int:
@@ -121,6 +122,10 @@ class Emulator:
         self._core.take_audio()
         self._restored = (width, height, bytes(b[_STATE_HEADER.size:rgb_end]))
         self.frame_count = frame_count
+
+    def power_on(self) -> None:
+        """Go back to the moment the game was loaded, as if the console had just been switched on."""
+        self.load_state(self._power_on_state)
 
     def take_audio(self) -> bytes:
         return self._core.take_audio()

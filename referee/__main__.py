@@ -1,4 +1,4 @@
-"""Referee command line: doctor, shot, ramsearch."""
+"""Referee command line: doctor, boot, shot, ramsearch."""
 import hashlib
 import shutil
 import sys
@@ -33,9 +33,30 @@ def doctor() -> int:
     return 0 if all(ok for _, ok, _ in checks) else 1
 
 
+def boot() -> int:
+    """Write the start state of each match-up and print its SHA-1."""
+    from referee.emulator import Emulator
+    from referee.menus import BOOT_SCRIPTS, boot_to_fight, start_state_path
+
+    cfg = load_config()
+    emu = Emulator(cfg)
+    try:
+        for p1, p2 in BOOT_SCRIPTS:
+            state = boot_to_fight(emu, p1, p2)
+            path = start_state_path(cfg, p1, p2)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(state)
+            print(f"{hashlib.sha1(state).hexdigest()}  {path}")
+    finally:
+        emu.close()
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["doctor"]:
         return doctor()
+    if argv[:1] == ["boot"]:
+        return boot()
     if argv[:1] == ["shot"]:
         from referee.devtools import shot
 
@@ -44,7 +65,7 @@ def main(argv: list[str]) -> int:
         from referee.devtools import ramsearch
 
         return ramsearch(argv[1:])
-    print("usage: python -m referee doctor | shot ... | ramsearch ...", file=sys.stderr)
+    print("usage: python -m referee doctor | boot | shot ... | ramsearch ...", file=sys.stderr)
     return 2
 
 

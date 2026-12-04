@@ -85,3 +85,14 @@ def test_load_state_restores_frame_count(emu):
 def test_load_state_rejects_foreign_blob(emu):
     with pytest.raises(EmulatorError, match="magic"):
         emu.load_state(b"XXXX" + bytes(100))
+
+
+def test_power_on_replays_the_boot(emu):
+    emu.power_on()
+    assert emu.frame_count == 0
+    a = [emu.step((), ()) for _ in range(300)]
+    for p1, p2 in scripted_inputs(seed=5, frames=60):
+        emu.step(p1, p2)
+    emu.power_on()
+    b = [emu.step((), ()) for _ in range(300)]
+    assert a == b and len(set(a)) > 1
