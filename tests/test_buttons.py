@@ -1,0 +1,45 @@
+import pytest
+
+from referee.buttons import is_one_sentence, to_mask, validate_reply
+
+
+def test_mapping():
+    assert to_mask(["HP"]) == 1 << 1 and to_mask(["LP"]) == 1 << 0 and to_mask(["HK"]) == 1 << 9
+    assert to_mask(["LK"]) == 1 << 8 and to_mask(["BL"]) == 1 << 10
+    assert to_mask(["down", "BL"]) == (1 << 5) | (1 << 10)
+
+
+def test_unknown_button_raises():
+    with pytest.raises(ValueError):
+        to_mask(["KICK"])
+
+
+def test_valid():
+    r, e = validate_reply({"decision": 6, "frames": [["down", "BL"]] * 6 + [["down", "HP"]] * 6, "say": "Crouch-block, then uppercut."}, 6)
+    assert e is None and r.frames[0] == frozenset({"down", "BL"}) and r.frames[11] == frozenset({"down", "HP"})
+
+
+@pytest.mark.parametrize("raw,reason", [
+    ({"decision": 6, "frames": [[]] * 11, "say": "x."}, "frames:count"),
+    ({"decision": 6, "frames": [["KICK"]] * 12, "say": "x."}, "frames:unknown:KICK"),
+    ({"decision": 6, "frames": [["left", "right"]] * 12, "say": "x."}, "frames:opposite"),
+    ({"decision": 6, "frames": [["up", "down"]] * 12, "say": "x."}, "frames:opposite"),
+    ({"decision": 6, "frames": [[]] * 12, "say": ""}, "say:empty"),
+    ({"decision": 6, "frames": [[]] * 12, "say": "a" * 201}, "say:too_long"),
+    ({"decision": 6, "frames": [[]] * 12, "say": "Block. Then punch."}, "say:multi_sentence"),
+    ({"decision": 5, "frames": [[]] * 12, "say": "x."}, "decision:mismatch"),
+    ({"frames": [[]] * 12, "say": "x."}, "shape"),
+    ({"decision": 6, "frames": "no", "say": "x."}, "shape"),
+    ({"decision": 6, "frames": [["HP", 3]] + [[]] * 11, "say": "x."}, "shape"),
+    ("not a dict", "shape"),
+])
+def test_broken(raw, reason):
+    assert validate_reply(raw, 6) == (None, reason)
+
+
+@pytest.mark.parametrize("s,ok", [
+    ("One sentence.", True), ("No full stop", True), ("Wait... what", False), ("He said \"go.\" Then left", False),
+    ("Line\nbreak", False), ("Version 1.5 is fine", True),
+])
+def test_is_one_sentence(s, ok):
+    assert is_one_sentence(s) is ok

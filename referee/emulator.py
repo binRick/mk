@@ -7,19 +7,10 @@ from collections.abc import Iterable
 import numpy as np
 from PIL import Image
 
+from referee.buttons import JOYPAD_SELECT, JOYPAD_START, to_mask  # noqa: F401  (re-exported for menu stepping)
 from referee.config import Config
 from referee.libretro import Core, RawFrame
 from referee.rom import RomError, load_rom
-
-# libretro joypad ids. SNES mapping: Y = HP, B = LP, X = HK, A = LK, L = BL.
-JOYPAD_B, JOYPAD_Y, JOYPAD_SELECT, JOYPAD_START = 0, 1, 2, 3
-JOYPAD_UP, JOYPAD_DOWN, JOYPAD_LEFT, JOYPAD_RIGHT = 4, 5, 6, 7
-JOYPAD_A, JOYPAD_X, JOYPAD_L, JOYPAD_R = 8, 9, 10, 11
-
-BUTTON_BITS = {
-    "up": 1 << JOYPAD_UP, "down": 1 << JOYPAD_DOWN, "left": 1 << JOYPAD_LEFT, "right": 1 << JOYPAD_RIGHT,
-    "HP": 1 << JOYPAD_Y, "LP": 1 << JOYPAD_B, "HK": 1 << JOYPAD_X, "LK": 1 << JOYPAD_A, "BL": 1 << JOYPAD_L,
-}
 
 
 class EmulatorError(Exception):
@@ -29,15 +20,6 @@ class EmulatorError(Exception):
 # Emulator state blob: header, the rgb24 frame on screen, then the core's own serialized state.
 STATE_MAGIC = b"MKS1"
 _STATE_HEADER = struct.Struct("<4sQII")  # magic, frame_count, width, height
-
-
-def buttons_mask(buttons: Iterable[str]) -> int:
-    mask = 0
-    for b in buttons:
-        if b not in BUTTON_BITS:
-            raise ValueError(f"unknown button {b!r}")
-        mask |= BUTTON_BITS[b]
-    return mask
 
 
 def frame_to_rgb(frame: RawFrame) -> np.ndarray:
@@ -94,7 +76,7 @@ class Emulator:
 
     def step(self, p1: Iterable[str], p2: Iterable[str]) -> str:
         """Run one frame with these game buttons held; returns the frame hash."""
-        return self.step_raw(buttons_mask(p1), buttons_mask(p2))
+        return self.step_raw(to_mask(p1), to_mask(p2))
 
     def step_raw(self, mask_p1: int, mask_p2: int) -> str:
         """Run one frame with raw libretro joypad masks (for menus: START, SELECT)."""
