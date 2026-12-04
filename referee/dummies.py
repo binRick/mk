@@ -4,6 +4,10 @@ import json
 import random
 import sys
 import time
+from pathlib import Path
+
+from referee.player import DUMMY_KINDS
+from referee.tape import TapeReader
 
 DIRECTIONS = ((), ("up",), ("down",), ("left",), ("right",),
               ("up", "left"), ("up", "right"), ("down", "left"), ("down", "right"))
@@ -22,6 +26,12 @@ def random_reply(n: int, frames: int, rng: random.Random) -> dict:
     return {"decision": n, "frames": out, "say": "Random buttons."}
 
 
+def tape_buttons(game_dir: Path, side: str) -> list[list[list[str]]]:
+    """The 12-frame button blocks a side applied, in decision order."""
+    return [r["applied"][side] for r in TapeReader(game_dir).effective_records()
+            if r["type"] == "decision" and "frame_hashes" in r]
+
+
 def send(obj) -> None:
     sys.stdout.write((obj if isinstance(obj, str) else json.dumps(obj)) + "\n")
     sys.stdout.flush()
@@ -29,16 +39,21 @@ def send(obj) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="referee.dummies")
-    ap.add_argument("--kind", required=True, choices=("idle", "random", "slow", "broken", "crash", "noisy", "down"))
+    ap.add_argument("--kind", required=True, choices=DUMMY_KINDS)
     ap.add_argument("--seed", type=int, default=0, help="random: RNG seed")
     ap.add_argument("--seconds", type=float, default=25.0, help="slow: seconds to sleep before each reply")
     ap.add_argument("--at", type=int, default=1, help="crash: decision number to exit on")
     ap.add_argument("--n", type=int, default=None, help="broken: decisions to break (default: all)")
+    ap.add_argument("--tape", help="tape: game folder to replay")
+    ap.add_argument("--side", choices=("P1", "P2"), help="tape: which side to replay")
     args = ap.parse_args(argv)
+    if args.kind == "tape" and not (args.tape and args.side):
+        ap.error("--kind tape needs --tape and --side")
 
     rng = random.Random(args.seed)
     frames = 12
     broken_left = args.n
+    replay = iter(tape_buttons(Path(args.tape), args.side)) if args.kind == "tape" else iter(())
     for line in sys.stdin:
         msg = json.loads(line)
         kind = msg.get("type")
@@ -51,6 +66,8 @@ def main(argv: list[str] | None = None) -> None:
         n = msg["decision"]
         if args.kind == "random":
             send(random_reply(n, frames, rng))
+        elif args.kind == "tape":
+            send({"decision": n, "frames": next(replay, [[] for _ in range(frames)]), "say": "Replaying tape."})
         elif args.kind == "slow":
             time.sleep(args.seconds)
             send(idle(n, frames))

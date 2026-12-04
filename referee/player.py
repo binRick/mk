@@ -14,7 +14,7 @@ from referee.config import Config
 
 DOWN_ERRORS = frozenset({"usage_limit", "auth", "unavailable"})
 DUMMY_ARG = {"random": "--seed", "slow": "--seconds", "crash": "--at", "broken": "--n"}
-DUMMY_KINDS = ("idle", "random", "slow", "broken", "crash", "noisy", "down")
+DUMMY_KINDS = ("idle", "random", "slow", "broken", "crash", "noisy", "down", "tape")
 STDOUT_LIMIT = 4 * 1024 * 1024  # longest stdout line read whole; longer lines count as broken
 LOG_SNIPPET = 500  # characters of a stray stdout line copied into the log
 WRITE_TIMEOUT_S = 5.0  # a notify() that can't get into the pipe in this time is dropped
@@ -50,6 +50,11 @@ def player_command(spec: str, cfg: Config) -> tuple[list[str], Path]:
     if kind not in DUMMY_KINDS:
         raise ValueError(f"unknown dummy kind {kind!r} in {spec!r}")
     cmd = [sys.executable, "-m", "referee.dummies", "--kind", kind]
+    if kind == "tape":  # dummy:tape:<GAME_DIR>:<P1|P2>
+        game_dir, _, side = n.rpartition(":")
+        if not game_dir or side not in ("P1", "P2"):
+            raise ValueError(f"bad tape spec {spec!r}: want dummy:tape:<GAME_DIR>:<P1|P2>")
+        return cmd + ["--tape", game_dir, "--side", side], cfg.root
     if n:
         if kind not in DUMMY_ARG or not n.isdigit():
             raise ValueError(f"bad dummy argument {n!r} in {spec!r}")

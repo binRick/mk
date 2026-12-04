@@ -1,0 +1,139 @@
+import json
+import zlib
+
+from referee.player import player_command
+from referee.tape import TapeReader, TapeWriter, strip_sentences
+
+H = ["h%d" % i for i in range(12)]
+
+
+def writer(tmp_path):
+    w = TapeWriter(tmp_path, {"game": 1})
+    w.write_start_state(b"START")
+    return w
+
+
+def dec(d, full=True, say="hello"):
+    ans = {s: {"status": "ok", "seconds": 1.5, "raw": "{raw}", "say": say, "reason": None, "discarded": []} for s in ("P1", "P2")}
+    r = {"type": "decision", "decision": d, "frame_start": d * 12, "facts": {"x": 1}, "answers": ans,
+         "applied": {"P1": [["left"]] * 12, "P2": [["HP", d % 5 and "up" or "down"]] * 12}}
+    if full:
+        r["frame_hashes"] = H
+    return r
+
+
+def add(w, *items):
+    for it in items:
+        if it == "skip":
+            w.append({"type": "skip", "frames": 30, "frame_hashes": ["a"] * 30})
+        elif it.startswith("rollback:"):
+            w.append({"type": "rollback", "to_decision": int(it[9:]), "reason": "p2 down"})
+        else:
+            w.append(dec(int(it[1:])))
+
+
+def test_effective_chain_applies_rollback(tmp_path):
+    w = writer(tmp_path)
+    add(w, "skip", "d1", "d2", "d3", "d4", "rollback:2", "d3", "d4")
+    assert [r.get("decision") for r in TapeReader(tmp_path).effective_records()] == [None, 1, 2, 3, 4]
+
+
+def test_rollback_to_zero_drops_everything(tmp_path):
+    w = writer(tmp_path)
+    add(w, "skip", "d1", "rollback:0", "d1")
+    assert [r.get("decision") for r in TapeReader(tmp_path).effective_records()] == [1]
+
+
+def test_incomplete_last_decision_dropped(tmp_path):
+    w = writer(tmp_path)
+    add(w, "d1", "d2")
+    w.append(dec(3, full=False))
+    r = TapeReader(tmp_path)
+    assert [x["decision"] for x in r.effective_records()] == [1, 2]
+    assert r.last_completed_decision() == 2
+    assert TapeReader(tmp_path).meta == {"game": 1}
+
+
+def test_empty_tape(tmp_path):
+    writer(tmp_path)
+    r = TapeReader(tmp_path)
+    assert r.effective_records() == [] and r.last_completed_decision() == 0 and r.result() is None
+
+
+def test_torn_last_line_ignored_and_next_append_recovers(tmp_path):
+    w = writer(tmp_path)
+    add(w, "d1")
+    with (tmp_path / "records.jsonl").open("ab") as f:
+        f.write(b'{"type": "decision", "decision": 2, "fra')
+    assert TapeReader(tmp_path).last_completed_decision() == 1
+    add(TapeWriter(tmp_path, {"game": 1}), "d2")
+    assert [x["decision"] for x in TapeReader(tmp_path).effective_records()] == [1, 2]
+
+
+def test_states_and_start_state(tmp_path):
+    w = writer(tmp_path)
+    w.write_state(7, b"seven")
+    assert zlib.decompress((tmp_path / "states" / "000007.state.z").read_bytes()) == b"seven"
+    r = TapeReader(tmp_path)
+    assert r.state_at(0) == b"START" and r.start_state() == b"START"
+    assert r.state_at(7) == b"seven" and r.state_at(8) is None
+
+
+def test_screenshot_and_result(tmp_path):
+    w = writer(tmp_path)
+    assert w.write_screenshot(6, b"png") == "frames/000006.png"
+    assert (tmp_path / "frames" / "000006.png").read_bytes() == b"png"
+    w.write_result({"winner": "P1"})
+    assert TapeReader(tmp_path).result() == {"winner": "P1"}
+
+
+def test_strip_sentences(tmp_path):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    w = TapeWriter(src, {"game": 1})
+    w.write_start_state(b"S")
+    w.write_screenshot(1, b"png")
+    add(w, "skip", "d1", "d2", "rollback:1", "d2")
+    strip_sentences(src, dst)
+    assert (dst / "frames" / "000001.png").read_bytes() == b"png" and (dst / "start.state").read_bytes() == b"S"
+    a = [json.loads(l) for l in (src / "records.jsonl").read_text().splitlines()]
+    b = [json.loads(l) for l in (dst / "records.jsonl").read_text().splitlines()]
+    for x in b:
+        for ans in x.get("answers", {}).values():
+            assert ans["say"] == "" and ans["raw"] == ""
+    for x in a:
+        for ans in x.get("answers", {}).values():
+            ans["say"] = ans["raw"] = ""
+    assert a == b
+    assert any(x["type"] == "rollback" for x in b)
+
+
+def test_prune_keeps_rollback_window(tmp_path):
+    w = writer(tmp_path)
+    [w.write_state(d, bytes([d % 256]) * 1000) for d in range(1, 131)]
+    w.prune_states()
+    kept = sorted(int(p.stem.split(".")[0]) for p in (tmp_path / "states").iterdir())
+    assert kept == [50, 100] + list(range(115, 131)) and TapeReader(tmp_path).state_at(120) is not None
+
+
+def test_tape_dummy_replays_applied_buttons(tmp_path, cfg):
+    import subprocess
+    import sys
+    w = writer(tmp_path)
+    add(w, "skip", "d1", "d2", "d3", "rollback:2", "d3")
+    w.append(dec(4, full=False))
+    cmd, cwd = player_command(f"dummy:tape:{tmp_path}:P2", cfg)
+    msgs = [{"type": "hello", "frames_per_decision": 12}] + [{"type": "decide", "decision": n} for n in range(1, 6)] + [{"type": "bye"}]
+    out = subprocess.run(cmd, cwd=cwd, input="\n".join(json.dumps(m) for m in msgs) + "\n", capture_output=True, text=True, timeout=30)
+    replies = [json.loads(l) for l in out.stdout.splitlines()]
+    assert [r["decision"] for r in replies] == [1, 2, 3, 4, 5]
+    assert replies[0]["frames"] == dec(1)["applied"]["P2"] and replies[1]["frames"] == dec(2)["applied"]["P2"]
+    assert replies[2]["frames"] == dec(3)["applied"]["P2"]
+    assert replies[3]["frames"] == [[]] * 12 and replies[4]["frames"] == [[]] * 12
+    assert all(r["say"] == "Replaying tape." for r in replies)
+    assert player_command("dummy:tape:a/b:P1", cfg)[0][-4:] == ["--tape", "a/b", "--side", "P1"]
+    for bad in ("dummy:tape", "dummy:tape:x", "dummy:tape:x:P3"):
+        try:
+            player_command(bad, cfg)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
