@@ -1,0 +1,282 @@
+"""The game runner: the decision loop that asks both players, applies their buttons and writes the tape (spec §7.5)."""
+import asyncio
+import hashlib
+import logging
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Literal, Protocol
+
+from referee import protocol
+from referee.buttons import GAME_BUTTONS
+from referee.config import Config
+from referee.emulator import Emulator
+from referee.facts import ROUNDS_TO_WIN_GAME, Facts, Phase, accepts_input, read_facts
+from referee.player import Answer, PlayerDown, PlayerProcess, player_command
+from referee.tape import TapeReader, TapeWriter
+
+SIDES = ("P1", "P2")
+MAX_SKIP_FRAMES = 600  # most frames in one skip record
+MAX_GAME_FRAMES = 30000  # a game that runs this long without ending pauses as "stuck"
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Seat:
+    player: str  # "claude", "chatgpt" or a dummy label
+    spec: str  # player folder or dummy spec, as for player_command
+    character: str
+
+
+@dataclass(frozen=True)
+class GameSpec:
+    game_id: str
+    set_no: int
+    game_no: int
+    p1: Seat
+    p2: Seat
+    start_state: Path
+    header_label: str
+    score: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class GameResult:
+    game_id: str
+    status: Literal["complete", "paused"]
+    winner: Literal["P1", "P2"] | None
+    rounds: list[str]  # the winner of each decided round, in order
+    decisions: int  # completed decisions on the tape (after any rollback)
+    paused_reason: str | None
+    paused_player: str | None  # "P1", "P2", "P1,P2", or None when no player is to blame
+
+
+class ScreenSink(Protocol):
+    """Where the live screen gets its news. Every method returns at once; it must never block the referee."""
+
+    def asked(self, decision: int, wall_ms: int) -> None: ...
+
+    def answered(self, decision: int, answers: dict[str, Answer]) -> None: ...
+
+    def frame(self, n: int, png: bytes, frame_index: int, holding: dict[str, set]) -> None: ...
+
+    def skipped(self, n: int, png: bytes) -> None: ...
+
+
+def _wall_ms() -> int:
+    return int(time.time() * 1000)
+
+
+class _Rounds:
+    """Round winners, from increments of rounds_won (which drops back to 0 once a game is over)."""
+
+    def __init__(self):
+        self.won: list[str] = []
+        self._seen = (0, 0)
+
+    def see(self, p1_rounds: int, p2_rounds: int) -> None:
+        for side, before, now in zip(SIDES, self._seen, (p1_rounds, p2_rounds)):
+            self.won += [side] * max(0, now - before)
+        self._seen = (p1_rounds, p2_rounds)
+
+    @property
+    def winner(self) -> str | None:
+        return next((s for s in SIDES if self.won.count(s) >= ROUNDS_TO_WIN_GAME), None)
+
+
+def _answer_record(a: Answer) -> dict:
+    return {"status": a.status, "seconds": round(a.seconds, 3), "raw": a.raw,
+            "say": a.reply.say if a.reply else None, "reason": a.error, "discarded": a.discarded}
+
+
+def _applied(a: Answer, n_frames: int) -> list[list[str]]:
+    """The buttons held on each frame: the reply's if it is valid, otherwise nothing (a bad answer stands still)."""
+    if a.status != "ok":
+        return [[] for _ in range(n_frames)]
+    return [[b for b in GAME_BUTTONS if b in held] for held in a.reply.frames]
+
+
+def _meta(spec: GameSpec, cfg: Config, emu: Emulator) -> dict:
+    def seat(s: Seat) -> dict:
+        info = cfg.players.get(s.player)
+        return {"player": s.player, "spec": s.spec, "character": s.character,
+                "model": info.model if info else None, "effort": info.effort if info else None}
+
+    return {
+        "rom_sha1": cfg.rom_sha1, "core_sha1": cfg.core_sha1, "game_id": spec.game_id, "set_no": spec.set_no,
+        "game_no": spec.game_no, "header_label": spec.header_label, "score": list(spec.score),
+        "seats": {"P1": seat(spec.p1), "P2": seat(spec.p2)}, "fps": emu.fps, "sample_rate": emu.sample_rate,
+        "frames_per_decision": cfg.frames_per_decision, "answer_timeout_s": cfg.answer_timeout_s,
+        "started_wall": _wall_ms(),
+    }
+
+
+async def run_game(emu: Emulator, spec: GameSpec, cfg: Config, game_dir: Path, screen: ScreenSink | None = None,
+                   resume: bool = False) -> GameResult:
+    """Play one game (or the rest of a paused one) to its end, or until a player is down. Players are always
+    stopped before this returns."""
+    return await _Game(emu, spec, cfg, Path(game_dir), screen).run(resume)
+
+
+class _Game:
+    def __init__(self, emu: Emulator, spec: GameSpec, cfg: Config, game_dir: Path, screen: ScreenSink | None):
+        self.emu, self.spec, self.cfg, self.dir, self.screen = emu, spec, cfg, game_dir, screen
+        self.seats = {"P1": spec.p1, "P2": spec.p2}
+        self.commands = {side: player_command(seat.spec, cfg) for side, seat in self.seats.items()}
+        self.rounds = _Rounds()
+        self.failures = dict.fromkeys(SIDES, 0)  # failed answers in a row, per side
+        self.d = 0  # last completed decision
+        self.first_frame = 0  # frame_count of the start state
+        self.tape: TapeWriter | None = None
+        self.players: dict[str, PlayerProcess] = {}
+
+    async def run(self, resume: bool) -> GameResult:
+        self._open_tape(resume)
+        n = self.cfg.frames_per_decision
+        self.players = {
+            side: PlayerProcess(seat.player, side, *self.commands[side], self.dir / "logs" / f"{side}.log",
+                                frames_per_decision=n, say_max_chars=self.cfg.say_max_chars)
+            for side, seat in self.seats.items()
+        }
+        try:
+            started = await asyncio.gather(
+                *(p.start(protocol.hello(self.seats[s].player, s, self.seats[s].character, self.cfg))
+                  for s, p in self.players.items()), return_exceptions=True)
+            for e in started:
+                if e is not None and not isinstance(e, PlayerDown):
+                    raise e
+            down = {s: f"{s} down: {e.reason}" for s, e in zip(SIDES, started) if isinstance(e, PlayerDown)}
+            if down:
+                return self._pause("; ".join(down.values()), ",".join(down))
+            return await self._loop()
+        finally:
+            await asyncio.gather(*(p.stop() for p in self.players.values()))
+
+    def _open_tape(self, resume: bool) -> None:
+        """Set up the tape and load the state the game goes on from."""
+        if resume:
+            reader = TapeReader(self.dir)
+            self.d = reader.last_completed_decision()
+            state = reader.state_at(self.d)
+            if state is None:
+                raise FileNotFoundError(f"{self.dir}: no saved state for decision {self.d}")
+            for r in reader.effective_records():
+                if r["type"] == "decision":
+                    self.rounds.see(r["facts"]["p1"]["rounds_won"], r["facts"]["p2"]["rounds_won"])
+            self.emu.load_state(reader.start_state())
+            self.first_frame = self.emu.frame_count
+            self.emu.load_state(state)
+            self.tape = TapeWriter(self.dir, reader.meta)
+            # Anything after the last completed decision (a skip, a pause) is void: the game goes on from its state.
+            self.tape.append({"type": "rollback", "to_decision": self.d, "reason": "resume"})
+            self.tape.append({"type": "resume", "wall": _wall_ms()})
+            return
+        if (self.dir / "meta.json").exists():
+            raise FileExistsError(f"{self.dir} already holds a tape (resume it instead)")
+        start = Path(self.spec.start_state).read_bytes()
+        self.tape = TapeWriter(self.dir, _meta(self.spec, self.cfg, self.emu))
+        self.tape.write_start_state(start)
+        self.emu.load_state(start)
+        self.first_frame = self.emu.frame_count
+
+    async def _loop(self) -> GameResult:
+        while True:
+            f = read_facts(self.emu.ram())
+            self.rounds.see(f.p1.rounds_won, f.p2.rounds_won)
+            if f.phase == Phase.GAME_OVER:
+                return await self._finish()
+            if self.emu.frame_count - self.first_frame >= MAX_GAME_FRAMES:
+                return self._pause("stuck", None)
+            if not accepts_input(f.phase):
+                self._skip()
+                continue
+            paused = await self._decide(f)
+            if paused:
+                return paused
+
+    def _skip(self) -> None:
+        """Run with no buttons while the game ignores input, then log that it did."""
+        frame_start, hashes = self.emu.frame_count, []
+        while len(hashes) < MAX_SKIP_FRAMES:
+            hashes.append(self.emu.step((), ()))
+            if self.screen:
+                self._show("skipped", self.emu.frame_count, self.emu.frame_png())
+            phase = read_facts(self.emu.ram()).phase
+            if accepts_input(phase) or phase == Phase.GAME_OVER:
+                break
+        self.tape.append({"type": "skip", "frame_start": frame_start, "frames": len(hashes), "frame_hashes": hashes})
+
+    async def _decide(self, f: Facts) -> GameResult | None:
+        """One decision: freeze, ask both, run 12 frames. Returns a result if a player is down."""
+        d, n = self.d + 1, self.cfg.frames_per_decision
+        png = self.emu.frame_png()
+        shot = self.tape.write_screenshot(d, png)
+        wall_asked = _wall_ms()
+        self._show("asked", d, wall_asked)
+        messages = {s: protocol.decide(d, self.spec.game_id, self.spec.set_no, self.spec.game_no,
+                                       len(self.rounds.won) + 1, s, self.seats[s].character, self.dir / shot, f)
+                    for s in SIDES}
+        replies = await asyncio.gather(*(self.players[s].ask(messages[s], self.cfg.answer_timeout_s) for s in SIDES))
+        answers = dict(zip(SIDES, replies))
+        for s, a in answers.items():
+            self.failures[s] = 0 if a.status == "ok" else self.failures[s] + 1
+        down = {}
+        for s, a in answers.items():
+            if a.status == "down":
+                down[s] = f"{s} down: {a.error}"
+            elif self.failures[s] >= self.cfg.down_after_failures:
+                down[s] = f"{s} down: {self.failures[s]} failed answers in a row"
+        if down:
+            return self._down(d, down, answers)
+        self._show("answered", d, answers)
+
+        applied = {s: _applied(a, n) for s, a in answers.items()}
+        frame_start, hashes = self.emu.frame_count, []
+        for i in range(n):
+            hashes.append(self.emu.step(applied["P1"][i], applied["P2"][i]))
+            if self.screen:
+                holding = {s: set(applied[s][i]) for s in SIDES}
+                self._show("frame", self.emu.frame_count, self.emu.frame_png(), i, holding)
+        self.tape.write_state(d, self.emu.save_state())  # before the record, so a record never lacks its state
+        self.tape.append({
+            "type": "decision", "decision": d, "frame_start": frame_start, "facts": f.to_json(),
+            "screenshot": shot, "screenshot_sha1": hashlib.sha1(png).hexdigest(), "wall_asked": wall_asked,
+            "answers": {s: _answer_record(a) for s, a in answers.items()}, "applied": applied,
+            "frame_hashes": hashes, "wall_done": _wall_ms(),
+        })
+        self.d = d
+        return None
+
+    def _down(self, d: int, down: dict[str, str], answers: dict[str, Answer]) -> GameResult:
+        """Roll back to the last decision before the down side's run of failures, and pause."""
+        k = min(d - self.failures[s] for s in down)
+        reason = "; ".join(down.values())
+        self.tape.append({"type": "rollback", "to_decision": k, "reason": reason})
+        state = TapeReader(self.dir).state_at(k)
+        if state is None:
+            raise FileNotFoundError(f"{self.dir}: no saved state for decision {k} to roll back to")
+        self.emu.load_state(state)
+        self.d = k
+        return self._pause(reason, ",".join(down), decision=d, answers={s: _answer_record(a) for s, a in answers.items()})
+
+    def _pause(self, reason: str, player: str | None, **detail) -> GameResult:
+        self.tape.append({"type": "pause", "reason": reason, "player": player, **detail})
+        return GameResult(self.spec.game_id, "paused", None, list(self.rounds.won), self.d, reason, player)
+
+    async def _finish(self) -> GameResult:
+        winner = self.rounds.winner
+        await asyncio.gather(*(p.notify(protocol.game_over(self.spec.game_id, winner)) for p in self.players.values()))
+        result = GameResult(self.spec.game_id, "complete", winner, list(self.rounds.won), self.d, None, None)
+        self.tape.write_result(asdict(result))
+        self.tape.prune_states()
+        return result
+
+    def _show(self, method: str, *args) -> None:
+        """Tell the screen, if there is one. A failing screen is logged and never changes the game."""
+        if self.screen is None:
+            return
+        try:
+            getattr(self.screen, method)(*args)
+        except Exception:
+            log.exception("screen.%s failed", method)

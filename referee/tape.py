@@ -12,12 +12,23 @@ def _dumps(obj) -> str:
     return json.dumps(obj, ensure_ascii=False)
 
 
+def _write_atomic(path: Path, data: bytes) -> None:
+    """Write via a temp file and rename, so a crash never leaves a half-written file under the real name."""
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
 class TapeWriter:
     def __init__(self, game_dir: Path, meta: dict):
         self.dir = Path(game_dir)
         (self.dir / "frames").mkdir(parents=True, exist_ok=True)
         (self.dir / "states").mkdir(exist_ok=True)
-        (self.dir / "meta.json").write_text(_dumps(meta))
+        if not (self.dir / "meta.json").exists():  # reopening a tape (resume) keeps the original meta
+            _write_atomic(self.dir / "meta.json", _dumps(meta).encode())
         self._records = self.dir / "records.jsonl"
         self._records.touch()
         data = self._records.read_bytes()
@@ -25,7 +36,7 @@ class TapeWriter:
             self._records.write_bytes(data[: data.rfind(b"\n") + 1])
 
     def write_start_state(self, b: bytes) -> None:
-        (self.dir / "start.state").write_bytes(b)
+        _write_atomic(self.dir / "start.state", b)
 
     def write_screenshot(self, decision: int, png: bytes) -> str:
         rel = f"frames/{decision:06d}.png"
@@ -39,10 +50,10 @@ class TapeWriter:
             os.fsync(f.fileno())
 
     def write_state(self, decision: int, b: bytes) -> None:
-        (self.dir / "states" / f"{decision:06d}.state.z").write_bytes(zlib.compress(b))
+        _write_atomic(self.dir / "states" / f"{decision:06d}.state.z", zlib.compress(b))
 
     def write_result(self, result: dict) -> None:
-        (self.dir / "result.json").write_text(_dumps(result))
+        _write_atomic(self.dir / "result.json", _dumps(result).encode())
 
     def prune_states(self, keep_every: int = 50, keep_last: int = 16) -> None:
         files = {int(p.name.split(".")[0]): p for p in (self.dir / "states").glob("*.state.z")}

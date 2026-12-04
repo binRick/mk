@@ -70,6 +70,15 @@ def test_torn_last_line_ignored_and_next_append_recovers(tmp_path):
     assert [x["decision"] for x in TapeReader(tmp_path).effective_records()] == [1, 2]
 
 
+def test_reopening_keeps_meta_and_leaves_no_temp_files(tmp_path):
+    w = writer(tmp_path)
+    w.write_state(1, b"one")
+    w.write_result({"winner": None})
+    TapeWriter(tmp_path, {"game": 2})
+    assert TapeReader(tmp_path).meta == {"game": 1}
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
 def test_states_and_start_state(tmp_path):
     w = writer(tmp_path)
     w.write_state(7, b"seven")

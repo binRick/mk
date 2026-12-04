@@ -1,0 +1,224 @@
+import asyncio
+import dataclasses
+import hashlib
+import json
+import time
+
+import pytest
+
+from referee import game as game_mod
+from referee.game import GameSpec, Seat, run_game
+from referee.menus import start_state_path
+from referee.tape import TapeReader
+
+pytestmark = pytest.mark.rom
+
+
+def spec(p1: str, p2: str, cfg) -> GameSpec:
+    path = start_state_path(cfg, "scorpion", "subzero")
+    if not path.exists():
+        pytest.skip(f"{path.name} missing (make it with: uv run python -m referee boot)")
+    return GameSpec(game_id="test-game", set_no=1, game_no=1, p1=Seat("dummy-p1", p1, "scorpion"),
+                    p2=Seat("dummy-p2", p2, "subzero"), start_state=path, header_label="TEST", score=(0, 0))
+
+
+def records(game_dir) -> list[dict]:
+    return [json.loads(l) for l in (game_dir / "records.jsonl").read_text().splitlines() if l.strip()]
+
+
+def of_type(game_dir, kind: str) -> list[dict]:
+    return [r for r in records(game_dir) if r["type"] == kind]
+
+
+def rollback_record(game_dir) -> dict:
+    return of_type(game_dir, "rollback")[-1]
+
+
+def effective_decisions(game_dir) -> list[dict]:
+    return [r for r in TapeReader(game_dir).effective_records() if r["type"] == "decision"]
+
+
+@pytest.fixture(scope="module")
+def completed_game(emu, cfg, tmp_path_factory):
+    """One full random-vs-idle game, shared by the tests that only read its tape."""
+    game_dir = tmp_path_factory.mktemp("random-vs-idle")
+    t0 = time.monotonic()
+    r = asyncio.run(run_game(emu, spec("dummy:random:1", "dummy:idle", cfg), cfg, game_dir))
+    print(f"random vs idle: {time.monotonic() - t0:.1f} s, {r.decisions} decisions")
+    return r, game_dir
+
+
+def test_random_vs_idle_completes(completed_game):
+    r, game_dir = completed_game
+    assert r.status == "complete" and r.winner in ("P1", "P2") and len(r.rounds) >= 2
+    assert r.rounds.count(r.winner) == 2 and r.paused_reason is None and r.paused_player is None
+    assert TapeReader(game_dir).result()["winner"] == r.winner
+    assert r.decisions == len(effective_decisions(game_dir)) > 0
+
+
+def test_meta(completed_game, cfg):
+    meta = TapeReader(completed_game[1]).meta
+    assert meta["rom_sha1"] == cfg.rom_sha1 and meta["core_sha1"] == cfg.core_sha1
+    assert (meta["game_id"], meta["set_no"], meta["game_no"], meta["header_label"]) == ("test-game", 1, 1, "TEST")
+    assert meta["score"] == [0, 0] and meta["frames_per_decision"] == cfg.frames_per_decision
+    assert meta["answer_timeout_s"] == cfg.answer_timeout_s and meta["fps"] > 60 and meta["sample_rate"] > 32000
+    assert meta["seats"]["P1"] == {"player": "dummy-p1", "spec": "dummy:random:1", "character": "scorpion",
+                                   "model": None, "effort": None}
+    assert meta["seats"]["P2"]["spec"] == "dummy:idle" and isinstance(meta["started_wall"], int)
+
+
+def test_tape_is_replayable_shape(completed_game, cfg):
+    _, game_dir = completed_game
+    decisions = effective_decisions(game_dir)
+    assert [d["decision"] for d in decisions] == list(range(1, len(decisions) + 1))
+    for d in decisions:
+        assert len(d["frame_hashes"]) == cfg.frames_per_decision
+        assert all(len(d["applied"][s]) == cfg.frames_per_decision for s in ("P1", "P2"))
+        assert all(a["status"] == "ok" for a in d["answers"].values())
+        png = (game_dir / d["screenshot"]).read_bytes()
+        assert hashlib.sha1(png).hexdigest() == d["screenshot_sha1"]
+        assert d["wall_asked"] <= d["wall_done"]
+    assert any(any(f) for d in decisions for f in d["applied"]["P1"])
+    assert not any(any(f) for d in decisions for f in d["applied"]["P2"])
+    assert of_type(game_dir, "skip") and all(len(s["frame_hashes"]) == s["frames"] <= 600
+                                              for s in of_type(game_dir, "skip"))
+
+
+def test_tape_replays_exactly(completed_game, emu):
+    """start.state plus the applied buttons re-runs the game frame for frame."""
+    _, game_dir = completed_game
+    tape = TapeReader(game_dir)
+    emu.load_state(tape.start_state())
+    for r in tape.effective_records():
+        if r["type"] == "skip":
+            got = [emu.step((), ()) for _ in range(r["frames"])]
+        else:
+            got = [emu.step(a, b) for a, b in zip(r["applied"]["P1"], r["applied"]["P2"])]
+        assert got == r["frame_hashes"]
+
+
+def test_states_are_pruned(completed_game):
+    _, game_dir = completed_game
+    kept = sorted(int(p.name.split(".")[0]) for p in (game_dir / "states").glob("*.state.z"))
+    last = TapeReader(game_dir).last_completed_decision()
+    assert kept[-1] == last and all(d % 50 == 0 or d > last - 16 for d in kept)
+    assert not list(game_dir.rglob("*.tmp"))
+
+
+async def test_broken_player_stands_still(emu, cfg, tmp_path):
+    r = await run_game(emu, spec("dummy:random:1", "dummy:broken:3", cfg), cfg, tmp_path)
+    assert r.status == "complete"
+    decisions = effective_decisions(tmp_path)
+    for d in decisions[:3]:
+        assert d["answers"]["P2"]["status"] == "broken" and d["answers"]["P2"]["reason"] == "json"
+        assert d["applied"]["P2"] == [[]] * cfg.frames_per_decision
+    assert all(d["answers"]["P2"]["status"] == "ok" for d in decisions[3:])
+
+
+async def test_down_player_pauses_and_rolls_back(emu, cfg, tmp_path):
+    r = await run_game(emu, spec("dummy:random:1", "dummy:crash:40", cfg), cfg, tmp_path)
+    assert r.status == "paused" and r.paused_player == "P2" and r.winner is None and r.decisions == 39
+    assert "P2" in r.paused_reason and "exit" in r.paused_reason
+    assert rollback_record(tmp_path)["to_decision"] == 39
+    assert records(tmp_path)[-1]["type"] == "pause" and records(tmp_path)[-1]["player"] == "P2"
+    assert TapeReader(tmp_path).last_completed_decision() == 39
+    assert emu.save_state() == TapeReader(tmp_path).state_at(39)
+
+
+async def test_error_reply_is_down(emu, cfg, tmp_path):
+    r = await run_game(emu, spec("dummy:down", "dummy:idle", cfg), cfg, tmp_path)
+    assert r.status == "paused" and r.paused_player == "P1" and "usage_limit" in r.paused_reason
+    assert rollback_record(tmp_path)["to_decision"] == 0 and r.decisions == 0
+
+
+async def test_ten_failures_in_a_row_is_down(emu, cfg, tmp_path):
+    r = await run_game(emu, spec("dummy:random:1", "dummy:broken", cfg), cfg, tmp_path)
+    assert r.status == "paused" and r.paused_player == "P2" and r.decisions == 0
+    assert str(cfg.down_after_failures) in r.paused_reason
+    assert rollback_record(tmp_path)["to_decision"] == 0
+    assert max(d["decision"] for d in of_type(tmp_path, "decision")) == cfg.down_after_failures - 1
+    assert effective_decisions(tmp_path) == []
+
+
+async def test_late_answers_stand_still_and_count_toward_down(emu, cfg, tmp_path):
+    fast = dataclasses.replace(cfg, answer_timeout_s=0.2, down_after_failures=3)
+    r = await run_game(emu, spec("dummy:idle", "dummy:slow:1", fast), fast, tmp_path)
+    assert r.status == "paused" and r.paused_player == "P2" and "3" in r.paused_reason
+    voided = of_type(tmp_path, "decision")
+    assert [d["decision"] for d in voided] == [1, 2]
+    for d in voided:
+        assert d["answers"]["P2"]["status"] == "late" and d["applied"]["P2"] == [[]] * cfg.frames_per_decision
+    assert rollback_record(tmp_path)["to_decision"] == 0
+
+
+async def test_missing_player_command_pauses_before_first_decision(emu, cfg, tmp_path):
+    r = await run_game(emu, spec("players/does-not-exist", "dummy:idle", cfg), cfg, tmp_path)
+    assert r.status == "paused" and r.decisions == 0 and "P1" in r.paused_reason and r.paused_player == "P1"
+    assert [x["type"] for x in records(tmp_path)] == ["pause"]
+
+
+async def test_resume_continues_numbering(emu, cfg, tmp_path):
+    first = await run_game(emu, spec("dummy:random:1", "dummy:crash:40", cfg), cfg, tmp_path)
+    assert first.status == "paused"
+    meta = (tmp_path / "meta.json").read_bytes()
+    r = await run_game(emu, spec("dummy:random:1", "dummy:idle", cfg), cfg, tmp_path, resume=True)
+    assert r.status == "complete" and r.winner in ("P1", "P2") and r.rounds.count(r.winner) == 2
+    nums = [d["decision"] for d in effective_decisions(tmp_path)]
+    assert nums == list(range(1, len(nums) + 1)) and len(nums) > 40 and r.decisions == len(nums)
+    assert of_type(tmp_path, "resume") and (tmp_path / "meta.json").read_bytes() == meta
+
+
+async def test_fresh_run_refuses_an_existing_tape(emu, cfg, tmp_path):
+    await run_game(emu, spec("players/does-not-exist", "dummy:idle", cfg), cfg, tmp_path)
+    with pytest.raises(FileExistsError):
+        await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path)
+
+
+async def test_stuck_game_pauses(emu, cfg, tmp_path, monkeypatch):
+    monkeypatch.setattr(game_mod, "MAX_GAME_FRAMES", 400)
+    r = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path)
+    assert r.status == "paused" and r.paused_reason == "stuck" and r.paused_player is None
+    assert records(tmp_path)[-1] == {"type": "pause", "reason": "stuck", "player": None}
+
+
+class RecordingScreen:
+    def __init__(self):
+        self.calls = []
+
+    def asked(self, decision, wall_ms):
+        self.calls.append(("asked", decision))
+
+    def answered(self, decision, answers):
+        self.calls.append(("answered", decision, sorted(answers)))
+
+    def frame(self, n, png, frame_index, holding):
+        assert png.startswith(b"\x89PNG") and set(holding) == {"P1", "P2"}
+        self.calls.append(("frame", frame_index))
+
+    def skipped(self, n, png):
+        assert png.startswith(b"\x89PNG")
+        self.calls.append(("skipped",))
+
+
+async def test_screen_sees_each_decision_in_order(emu, cfg, tmp_path):
+    screen = RecordingScreen()
+    r = await run_game(emu, spec("dummy:random:1", "dummy:crash:4", cfg), cfg, tmp_path, screen=screen)
+    assert r.status == "paused" and r.decisions == 3
+    calls = screen.calls
+    first = calls.index(("asked", 1))
+    assert calls[:first] and all(c == ("skipped",) for c in calls[:first])
+    n = cfg.frames_per_decision
+    for d in (1, 2, 3):
+        at = calls.index(("asked", d))
+        assert calls[at + 1] == ("answered", d, ["P1", "P2"])
+        assert calls[at + 2: at + 2 + n] == [("frame", i) for i in range(n)]
+    assert calls[-1] == ("asked", 4)
+
+
+async def test_a_failing_screen_does_not_change_the_game(emu, cfg, tmp_path):
+    class Broken(RecordingScreen):
+        def frame(self, *a):
+            raise RuntimeError("screen bug")
+
+    r = await run_game(emu, spec("dummy:random:1", "dummy:crash:3", cfg), cfg, tmp_path, screen=Broken())
+    assert r.status == "paused" and r.decisions == 2
