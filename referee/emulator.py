@@ -1,6 +1,7 @@
 """The referee's view of the game: verified ROM and core, game buttons, frame hashes, states."""
 import hashlib
 import io
+import struct
 from collections.abc import Iterable
 
 import numpy as np
@@ -23,6 +24,11 @@ BUTTON_BITS = {
 
 class EmulatorError(Exception):
     pass
+
+
+# Emulator state blob: header, the rgb24 frame on screen, then the core's own serialized state.
+STATE_MAGIC = b"MKS1"
+_STATE_HEADER = struct.Struct("<4sQII")  # magic, frame_count, width, height
 
 
 def buttons_mask(buttons: Iterable[str]) -> int:
@@ -69,14 +75,20 @@ class Emulator:
         self.sample_rate = av.sample_rate
         self._base_size = (av.base_width, av.base_height)
         self.frame_count = 0
+        # After load_state: the saved frame (width, height, rgb24), shown until the next step.
+        self._restored: tuple[int, int, bytes] | None = None
 
     @property
     def width(self) -> int:
+        if self._restored:
+            return self._restored[0]
         f = self._core.last_frame
         return f.width if f else self._base_size[0]
 
     @property
     def height(self) -> int:
+        if self._restored:
+            return self._restored[1]
         f = self._core.last_frame
         return f.height if f else self._base_size[1]
 
@@ -89,10 +101,13 @@ class Emulator:
         self._core.set_input(0, mask_p1)
         self._core.set_input(1, mask_p2)
         self._core.run()
+        self._restored = None
         self.frame_count += 1
         return hashlib.sha1(self.frame_rgb()).hexdigest()[:16]
 
     def frame_rgb(self) -> bytes:
+        if self._restored:
+            return self._restored[2]
         f = self._core.last_frame
         if f is None:
             return bytes(self.width * self.height * 3)
@@ -108,10 +123,22 @@ class Emulator:
         return self._core.ram()
 
     def save_state(self) -> bytes:
-        return self._core.serialize()
+        """A self-contained blob: frame count, the frame on screen and the core state."""
+        header = _STATE_HEADER.pack(STATE_MAGIC, self.frame_count, self.width, self.height)
+        return header + self.frame_rgb() + self._core.serialize()
 
     def load_state(self, b: bytes) -> None:
-        self._core.unserialize(b)
+        """Restore a save_state blob: core state, frame on screen, frame_count; buffered audio is dropped."""
+        if len(b) < _STATE_HEADER.size or b[:4] != STATE_MAGIC:
+            raise EmulatorError(f"not an emulator state: bad magic {b[:4]!r}, expected {STATE_MAGIC!r}")
+        _, frame_count, width, height = _STATE_HEADER.unpack_from(b)
+        rgb_end = _STATE_HEADER.size + width * height * 3
+        if len(b) <= rgb_end:
+            raise EmulatorError("emulator state truncated")
+        self._core.unserialize(b[rgb_end:])
+        self._core.take_audio()
+        self._restored = (width, height, bytes(b[_STATE_HEADER.size:rgb_end]))
+        self.frame_count = frame_count
 
     def take_audio(self) -> bytes:
         return self._core.take_audio()

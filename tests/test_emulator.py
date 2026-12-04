@@ -53,3 +53,35 @@ def test_wrong_core_hash_refused(cfg_with_bad_core_sha1):
 def test_png_roundtrip(emu):
     img = Image.open(io.BytesIO(emu.frame_png()))
     assert img.size == (256, 224)
+
+
+def test_load_state_restores_frame(emu):
+    for _ in range(5):
+        emu.step((), ())
+    png, s = emu.frame_png(), emu.save_state()
+    for p1, p2 in scripted_inputs(seed=7, frames=120):
+        emu.step(p1, p2)
+    assert emu.frame_png() != png  # the screen moved on, so the restore is what brings it back
+    emu.load_state(s)
+    assert emu.frame_png() == png
+
+
+def test_load_state_discards_audio(emu):
+    s = emu.save_state()
+    for _ in range(30):
+        emu.step((), ())
+    emu.load_state(s)
+    assert emu.take_audio() == b""
+
+
+def test_load_state_restores_frame_count(emu):
+    s, n = emu.save_state(), emu.frame_count
+    for _ in range(10):
+        emu.step((), ())
+    emu.load_state(s)
+    assert emu.frame_count == n
+
+
+def test_load_state_rejects_foreign_blob(emu):
+    with pytest.raises(EmulatorError, match="magic"):
+        emu.load_state(b"XXXX" + bytes(100))
