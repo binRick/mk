@@ -1,6 +1,8 @@
 """Player processes: start one, ask it for decisions, and survive whatever it does."""
 import asyncio
 import json
+import os
+import signal
 import sys
 import time
 from dataclasses import dataclass, field
@@ -16,7 +18,9 @@ DUMMY_KINDS = ("idle", "random", "slow", "broken", "crash", "noisy", "down")
 STDOUT_LIMIT = 4 * 1024 * 1024  # longest stdout line read whole; longer lines count as broken
 LOG_SNIPPET = 500  # characters of a stray stdout line copied into the log
 WRITE_TIMEOUT_S = 5.0  # a notify() that can't get into the pipe in this time is dropped
-STOP_WAIT_S = 2.0  # stop(): grace after bye, then after terminate, before kill
+STOP_WAIT_S = 2.0  # stop(): grace after bye, then after SIGTERM to the group, before SIGKILL
+EXIT_POLL_S = 0.05  # how often the player's exit status is checked
+PIPE_WAIT_S = 2.0  # stop(): how long the pipe readers get to finish once the group is dead
 
 
 class PlayerDown(Exception):
@@ -69,6 +73,11 @@ class PlayerProcess:
         self._exit_reason: str | None = None
 
     @property
+    def pid(self) -> int | None:
+        """The player's pid, which is also its process group id (it runs in its own session)."""
+        return self._proc.pid if self._proc else None
+
+    @property
     def alive(self) -> bool:
         return self._proc is not None and self._exit_reason is None and self._proc.returncode is None
 
@@ -79,15 +88,17 @@ class PlayerProcess:
         try:
             self._proc = await asyncio.create_subprocess_exec(
                 *self.cmd, cwd=self.cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE, limit=STDOUT_LIMIT)
+                stderr=asyncio.subprocess.PIPE, limit=STDOUT_LIMIT,
+                start_new_session=True)
         except OSError as e:
             self._note(f"cannot start {self.cmd!r}: {e}")
             self._log.close()
             raise PlayerDown(f"start:{type(e).__name__}") from e
-        self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._drain_stderr())]
+        self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._drain_stderr()),
+                       asyncio.create_task(self._watch_exit())]
         await self._send(hello)
         try:
-            code = await asyncio.wait_for(self._proc.wait(), grace_s)
+            code = await asyncio.wait_for(self._exited(), grace_s)
         except TimeoutError:
             return
         await self.stop()
@@ -119,24 +130,25 @@ class PlayerProcess:
         await self._send(message)
 
     async def stop(self) -> None:
-        """Say bye, close stdin, and make sure the process is gone. Safe to call more than once."""
+        """Say bye, then make sure the player and everything it started are gone. Safe to call more than once."""
         if self._proc is None:
             return
         if self._proc.returncode is None:
             await self._send({"type": "bye"})
-            if self._proc.stdin and not self._proc.stdin.is_closing():
+            if not self._proc.stdin.is_closing():
                 self._proc.stdin.close()
-            for signal in (None, self._proc.terminate, self._proc.kill):
-                if signal:
-                    try:
-                        signal()
-                    except ProcessLookupError:
-                        pass
+            for sig in (None, signal.SIGTERM, signal.SIGKILL):
+                if sig is not None:
+                    self._signal_group(sig)
                 try:
-                    await asyncio.wait_for(self._proc.wait(), STOP_WAIT_S)
+                    await asyncio.wait_for(self._exited(), STOP_WAIT_S)
                     break
                 except TimeoutError:
                     continue
+        self._signal_group(signal.SIGKILL)  # leftover children (e.g. of a ./run wrapper) hold the pipes open
+        _, leftover = await asyncio.wait(self._tasks, timeout=PIPE_WAIT_S)
+        for task in leftover:
+            task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._exit_reason = self._exit_reason or f"exit:{self._proc.returncode}"
         if self._log and not self._log.closed:
@@ -151,7 +163,7 @@ class PlayerProcess:
             return self._answer("broken", None, raw, "json", t0)
         if isinstance(parsed, dict) and "error" in parsed:
             err = parsed["error"]
-            if err in DOWN_ERRORS:
+            if isinstance(err, str) and err in DOWN_ERRORS:
                 return self._answer("down", None, raw, err, t0)
             return self._answer("broken", None, raw, f"error:{err}", t0)
         reply, reason = validate_reply(parsed, decision, self.frames_per_decision, self.say_max_chars)
@@ -213,13 +225,32 @@ class PlayerProcess:
             if line.strip():
                 self._on_line(line)
         try:
-            code = await asyncio.wait_for(self._proc.wait(), 1.0)
-            reason = f"exit:{code}"
+            await asyncio.wait_for(self._exited(), 1.0)
         except TimeoutError:
-            reason = "stdout_closed"
-        self._exit_reason = reason
-        self._note(f"player down: {reason}")
+            self._down("stdout_closed")
+
+    async def _watch_exit(self) -> None:
+        """The player's own process exiting makes it down, even if its children still hold the pipes."""
+        self._down(f"exit:{await self._exited()}")
+
+    async def _exited(self) -> int:
+        """The player's exit code once its own process has exited. Process.wait() isn't used because it also
+        waits for the pipes to close, which never happens while a child of the player still holds them."""
+        while self._proc.returncode is None:
+            await asyncio.sleep(EXIT_POLL_S)
+        return self._proc.returncode
+
+    def _down(self, reason: str) -> None:
+        if self._exit_reason is None:
+            self._exit_reason = reason
+            self._note(f"player down: {reason}")
         self._resolve(_EXITED)
+
+    def _signal_group(self, sig: int) -> None:
+        try:
+            os.killpg(self._proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
 
     async def _drain_stderr(self) -> None:
         while chunk := await self._proc.stderr.read(65536):

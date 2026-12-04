@@ -1,5 +1,7 @@
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -105,6 +107,37 @@ async def test_other_error_reply_is_broken(start):
     p = await start(py("print(json.dumps({'decision': n, 'error': 'rate_limited'}))"))
     a = await p.ask(decide(1), 20)
     assert a.status == "broken" and a.error == "error:rate_limited"
+
+
+async def test_unhashable_error_reply_is_broken(start):
+    p = await start(py("print(json.dumps({'decision': n, 'error': []}))"))
+    a = await p.ask(decide(1), 20)
+    assert a.status == "broken" and a.error == "error:[]"
+
+
+def group_gone(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+async def test_dead_parent_with_child_holding_stdout_is_down(start):
+    """A ./run wrapper dies but its child keeps the pipes open: the ask is still down, and stop() cleans up."""
+    p = await start(py("import subprocess; subprocess.Popen(['sleep', '1000']); sys.exit(4)"))
+    t0 = time.monotonic()
+    a = await p.ask(decide(1), 20)
+    assert a.status == "down" and a.error == "exit:4" and time.monotonic() - t0 < 3
+    await p.stop()
+    assert group_gone(p.pid)
+
+
+async def test_stop_kills_a_hung_player_and_its_children(start):
+    p = await start(["sh", "-c", "trap '' TERM; sleep 1000 & while :; do sleep 1; done"])
+    t0 = time.monotonic()
+    await p.stop()
+    assert time.monotonic() - t0 < 8 and not p.alive and group_gone(p.pid)
 
 
 async def test_stale_decision_is_discarded_not_answered(start):
