@@ -1,4 +1,4 @@
-"""Referee command line. Only `doctor` for now."""
+"""Referee command line: doctor, shot, ramsearch."""
 import hashlib
 import shutil
 import sys
@@ -36,7 +36,15 @@ def doctor() -> int:
 def main(argv: list[str]) -> int:
     if argv[:1] == ["doctor"]:
         return doctor()
-    print("usage: python -m referee doctor", file=sys.stderr)
+    if argv[:1] == ["shot"]:
+        from referee.devtools import shot
+
+        return shot(argv[1:])
+    if argv[:1] == ["ramsearch"]:
+        from referee.devtools import ramsearch
+
+        return ramsearch(argv[1:])
+    print("usage: python -m referee doctor | shot ... | ramsearch ...", file=sys.stderr)
     return 2
 
 
