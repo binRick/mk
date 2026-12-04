@@ -1,0 +1,55 @@
+import io
+import random
+
+import pytest
+from PIL import Image
+
+from referee.emulator import Emulator, EmulatorError
+
+pytestmark = pytest.mark.rom
+
+BUTTONS = ("up", "down", "left", "right", "HP", "LP", "HK", "LK", "BL")
+
+
+def scripted_inputs(seed: int, frames: int) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+    """Seeded random button sets for both players, one pair per frame."""
+    rng = random.Random(seed)
+
+    def pick() -> tuple[str, ...]:
+        return tuple(b for b in BUTTONS if rng.random() < 0.2)
+
+    return [(pick(), pick()) for _ in range(frames)]
+
+
+def test_geometry_and_timing(emu):
+    assert (emu.width, emu.height) == (256, 224) and 59.9 < emu.fps < 60.2 and emu.sample_rate > 30000
+
+
+def test_ram_is_128k(emu):
+    assert len(emu.ram()) == 131072
+
+
+def test_same_inputs_same_frames(emu):
+    s = emu.save_state()
+    script = scripted_inputs(seed=3, frames=600)
+    a = [emu.step(p1, p2) for p1, p2 in script]
+    emu.load_state(s)
+    b = [emu.step(p1, p2) for p1, p2 in script]
+    assert a == b and len(set(a)) > 50
+
+
+def test_audio_flows(emu):
+    emu.take_audio()
+    for _ in range(60):
+        emu.step((), ())
+    assert len(emu.take_audio()) > 4 * 30000 * 0.9
+
+
+def test_wrong_core_hash_refused(cfg_with_bad_core_sha1):
+    with pytest.raises(EmulatorError, match="core"):
+        Emulator(cfg_with_bad_core_sha1)
+
+
+def test_png_roundtrip(emu):
+    img = Image.open(io.BytesIO(emu.frame_png()))
+    assert img.size == (256, 224)

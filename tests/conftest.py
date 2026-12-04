@@ -1,3 +1,4 @@
+import dataclasses
 import shutil
 from pathlib import Path
 
@@ -11,6 +12,21 @@ CHROME = Path("/Applications/Google Chrome.app")
 @pytest.fixture(scope="session")
 def cfg():
     return load_config()
+
+
+@pytest.fixture(scope="session")
+def emu(cfg):
+    """The one emulator of the test process (libretro cores are global). Tests restore states themselves."""
+    from referee.emulator import Emulator
+
+    e = Emulator(cfg)
+    yield e
+    e.close()
+
+
+@pytest.fixture
+def cfg_with_bad_core_sha1(cfg):
+    return dataclasses.replace(cfg, core_sha1="0" * 40)
 
 
 def pytest_configure(config):

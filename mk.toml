@@ -4,7 +4,7 @@ sha1 = "f6aa5291759e982ea249c4b76f729ca2f4ab1cf4"
 
 [core]
 path = "cores/snes9x_libretro.dylib"
-sha1 = ""
+sha1 = "47fae4d34f91098d202aefc4daa208e578ced86f"
 
 [rules]
 frames_per_decision = 12
