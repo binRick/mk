@@ -1,0 +1,158 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from referee import protocol
+from referee.player import Answer, PlayerDown, PlayerProcess, player_command
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def decide(n: int) -> dict:
+    """A minimal decide message: the dummies only read its type and decision number."""
+    return {"type": "decide", "decision": n}
+
+
+@pytest.fixture
+async def start(cfg, tmp_path):
+    """start(spec_or_cmd) -> a started PlayerProcess; every player is stopped after the test."""
+    started = []
+
+    async def _start(spec: str | list[str], name: str = "dummy") -> PlayerProcess:
+        cmd, cwd = player_command(spec, cfg) if isinstance(spec, str) else (spec, tmp_path)
+        p = PlayerProcess(name, "P1", cmd, cwd, tmp_path / f"{name}-{len(started)}.log",
+                          frames_per_decision=cfg.frames_per_decision, say_max_chars=cfg.say_max_chars)
+        await p.start(protocol.hello(name, "P1", "scorpion", cfg), grace_s=0.2)
+        started.append(p)
+        return p
+
+    yield _start
+    for p in started:
+        await p.stop()
+
+
+def py(script: str) -> list[str]:
+    """A tiny inline player: hello is read, then the script runs with `decide` bound per message."""
+    return [sys.executable, "-c", (
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    m = json.loads(line)\n"
+        "    if m['type'] != 'decide': continue\n"
+        "    n = m['decision']\n"
+        f"    {script}\n"
+        "    sys.stdout.flush()\n"
+    )]
+
+
+async def test_ok_reply(start):
+    a = await (await start("dummy:idle")).ask(decide(1), 20)
+    assert isinstance(a, Answer)
+    assert a.status == "ok" and len(a.reply.frames) == 12 and a.reply.say == "Standing still."
+    assert a.error is None and a.discarded == [] and json.loads(a.raw)["decision"] == 1 and a.seconds < 20
+
+
+async def test_slow_is_late_and_its_reply_is_not_applied_later(start):
+    p = await start("dummy:slow:3")
+    a = await p.ask(decide(1), timeout_s=1)
+    assert a.status == "late" and a.reply is None and a.raw is None and 0.9 < a.seconds < 2
+    b = await p.ask(decide(2), timeout_s=6)
+    assert b.status == "ok" and b.reply.decision == 2
+    assert b.discarded and all(json.loads(d)["decision"] == 1 for d in b.discarded)
+
+
+async def test_broken_json_is_broken(start):
+    a = await (await start("dummy:broken")).ask(decide(1), 20)
+    assert a.status == "broken" and a.reply is None and a.error == "json" and a.raw
+
+
+async def test_broken_for_n_decisions_then_valid(start):
+    p = await start("dummy:broken:1")
+    assert (await p.ask(decide(1), 20)).status == "broken"
+    assert (await p.ask(decide(2), 20)).status == "ok"
+
+
+async def test_invalid_reply_is_broken_with_reason(start):
+    p = await start(py("print(json.dumps({'decision': n, 'frames': [[]], 'say': 'Hi.'}))"))
+    a = await p.ask(decide(1), 20)
+    assert a.status == "broken" and a.error == "frames:count"
+
+
+async def test_noisy_player_is_broken_not_fatal(start):
+    p = await start("dummy:noisy")
+    a = await p.ask(decide(1), 20)
+    b = await p.ask(decide(2), 20)
+    assert a.status == "broken" and b.status == "broken" and p.alive
+    await p.stop()
+    assert p.log_path.stat().st_size > 1_000_000
+
+
+async def test_crash_is_down(start):
+    p = await start("dummy:crash:2")
+    assert (await p.ask(decide(1), 20)).status == "ok"
+    a = await p.ask(decide(2), 20)
+    assert a.status == "down" and a.error.startswith("exit") and not p.alive
+    assert (await p.ask(decide(3), 20)).status == "down"
+
+
+async def test_error_reply_is_down(start):
+    a = await (await start("dummy:down")).ask(decide(1), 20)
+    assert a.status == "down" and a.error == "usage_limit"
+
+
+async def test_other_error_reply_is_broken(start):
+    p = await start(py("print(json.dumps({'decision': n, 'error': 'rate_limited'}))"))
+    a = await p.ask(decide(1), 20)
+    assert a.status == "broken" and a.error == "error:rate_limited"
+
+
+async def test_stale_decision_is_discarded_not_answered(start):
+    p = await start(py(
+        "print(json.dumps({'decision': n - 1, 'frames': [[]] * 12, 'say': 'Old.'}))\n"
+        "    print(json.dumps({'decision': n, 'frames': [['BL']] * 12, 'say': 'New.'}))"
+    ))
+    a = await p.ask(decide(5), 20)
+    assert a.status == "ok" and a.reply.say == "New." and [json.loads(d)["decision"] for d in a.discarded] == [4]
+
+
+async def test_random_is_valid_and_seeded(start):
+    a = await (await start("dummy:random:7", "r1")).ask(decide(1), 20)
+    b = await (await start("dummy:random:7", "r2")).ask(decide(1), 20)
+    c = await (await start("dummy:random:8", "r3")).ask(decide(1), 20)
+    assert a.status == b.status == c.status == "ok"
+    assert a.reply.frames == b.reply.frames != c.reply.frames
+
+
+async def test_notify_and_stop(start):
+    p = await start("dummy:idle")
+    await p.notify(protocol.game_over("g", "P1"))
+    assert (await p.ask(decide(1), 20)).status == "ok"
+    await p.stop()
+    assert not p.alive
+    assert (await p.ask(decide(2), 20)).status == "down"
+
+
+async def test_missing_command_raises_on_start(tmp_path):
+    with pytest.raises(PlayerDown):
+        await PlayerProcess("x", "P1", ["/nonexistent/run"], tmp_path, tmp_path / "l").start({})
+
+
+async def test_early_exit_raises_on_start(tmp_path):
+    p = PlayerProcess("x", "P1", [sys.executable, "-c", "import sys; sys.exit(3)"], tmp_path, tmp_path / "l")
+    with pytest.raises(PlayerDown, match="3"):
+        await p.start({})
+
+
+def test_player_command(cfg):
+    assert player_command("dummy:random:7", cfg) == (
+        [sys.executable, "-m", "referee.dummies", "--kind", "random", "--seed", "7"], cfg.root)
+    assert player_command("dummy:idle", cfg) == ([sys.executable, "-m", "referee.dummies", "--kind", "idle"], cfg.root)
+    assert player_command("dummy:slow:3", cfg)[0][-2:] == ["--seconds", "3"]
+    assert player_command("dummy:crash:2", cfg)[0][-2:] == ["--at", "2"]
+    assert player_command("dummy:broken:4", cfg)[0][-2:] == ["--n", "4"]
+    assert player_command("players/claude", cfg) == (["./run"], (cfg.root / "players/claude").resolve())
+    assert cfg.root == ROOT
+    for bad in ("dummy:nope", "dummy:idle:3", "dummy:random:x"):
+        with pytest.raises(ValueError):
+            player_command(bad, cfg)
