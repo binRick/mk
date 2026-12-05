@@ -234,3 +234,11 @@ def test_rules_and_runbook_publish_the_stale_process_check():
     assert "every process of that user" in flat
     runbook = " ".join((REPO / "rules" / "RUNBOOK.md").read_text().split())
     assert "`pgrep -u <user>`" in runbook and "`logs/<SEAT>.pid`" in runbook
+
+
+def test_rules_publish_the_over_long_prefix():
+    from referee.player import OVERLONG_PREFIX_BYTES
+
+    flat = " ".join(RULES.split())
+    assert f"Only the first {OVERLONG_PREFIX_BYTES} bytes of a longer line are looked at" in flat
+    assert f"past byte {OVERLONG_PREFIX_BYTES}, the line is broken" in flat

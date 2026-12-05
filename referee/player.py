@@ -32,6 +32,7 @@ DOWN_ERRORS = frozenset({"usage_limit", "auth", "unavailable"})
 DUMMY_ARG = {"random": "--seed", "slow": "--seconds", "crash": "--at", "quit": "--at", "broken": "--n"}
 DUMMY_KINDS = ("idle", "random", "slow", "broken", "crash", "quit", "noisy", "flood", "surrogate", "down", "tape")
 MAX_LINE_BYTES = 64 * 1024  # longest stdout line, not counting its LF; a longer line is broken
+OVERLONG_PREFIX_BYTES = MAX_LINE_BYTES  # an over-long line is judged from this many first bytes only (RULES.md §3)
 READ_CHUNK = 64 * 1024
 KEEP_MAX = 200  # lines per decision that can't answer it, passed on for the record; the rest are only counted
 DISCARDED_MAX = 20  # discarded lines kept with an answer (the rest are only counted in the log)
@@ -557,7 +558,7 @@ class PlayerProcess:
                     if head is not None:
                         item = _classify(head, overlong=True)
                     elif len(buf) + len(part) > MAX_LINE_BYTES:
-                        item = _classify(bytes(buf + part[: MAX_LINE_BYTES + 1 - len(buf)]), overlong=True)
+                        item = _classify(bytes(buf + part[: OVERLONG_PREFIX_BYTES - len(buf)]), overlong=True)
                     else:
                         item = _classify(bytes(buf + part), overlong=False)
                     buf.clear()
@@ -565,7 +566,7 @@ class PlayerProcess:
                     self._offer(item, now)
                 if head is None:
                     if len(buf) + len(rest) > MAX_LINE_BYTES:  # too long: keep its start, skip the rest to the LF
-                        head = bytes(buf + rest[: MAX_LINE_BYTES + 1 - len(buf)])
+                        head = bytes(buf + rest[: OVERLONG_PREFIX_BYTES - len(buf)])
                         buf.clear()
                     else:
                         buf += rest
@@ -705,7 +706,8 @@ def _shown(text: str | None) -> str:
 
 def _classify(data: bytes, overlong: bool) -> tuple:
     """(text, parsed, problem, decision number or None) of one stdout line, in the reader thread. An over-long line
-    (data is its start) has no text; its decision number is known only if it starts with {"decision": <n>."""
+    (data is its first OVERLONG_PREFIX_BYTES bytes) has no text; its decision number is known only if those bytes
+    hold the whole start {"decision": <n> and the "," or "}" after it."""
     if overlong:
         m = _EARLY_DECISION.match(data)
         return None, _NOT_JSON, "line_too_long", int(m.group(1)) if m else None

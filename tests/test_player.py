@@ -336,6 +336,26 @@ async def test_an_over_long_line_is_stale_only_with_a_json_integer_decision(star
         assert a.status == "broken" and a.error == "line_too_long"
 
 
+@pytest.mark.parametrize("comma_at, stale", [(player_mod.OVERLONG_PREFIX_BYTES - 1, True),
+                                              (player_mod.OVERLONG_PREFIX_BYTES, False)])
+async def test_an_over_long_line_is_stale_only_if_its_whole_start_is_in_the_prefix(start, comma_at, stale):
+    """JSON white space may push the "," past the first 65536 bytes: then the line is broken, not an expired reply."""
+    head = '{"decision": 4'
+    spaces = comma_at - len(head)  # the "," is the byte at index comma_at
+    p = await start(py(
+        f"sys.stdout.write({head!r} + ' ' * {spaces} + ', \"pad\": \"' + 'x' * 100 + '\"}}\\n')\n"
+        "    print(json.dumps({'decision': n, 'frames': [[]] * 12, 'say': 'Fine.'}))"))
+    a = await p.ask(decide(5), 20)
+    if stale:
+        assert a.status == "ok" and a.discarded == ["<line too long>"]
+    else:
+        assert a.status == "broken" and a.error == "line_too_long"
+
+
+def test_the_over_long_prefix_is_the_line_limit():
+    assert player_mod.OVERLONG_PREFIX_BYTES == MAX_LINE_BYTES == 65536
+
+
 async def test_a_reply_received_in_time_is_not_late_while_the_reader_parses_it(start, monkeypatch):
     """The reader stamps a line on receipt and parses it after; a deadline that falls in between must wait for it."""
     real = player_mod._classify
