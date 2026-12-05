@@ -1,4 +1,4 @@
-"""Referee command line: doctor, boot, shot, ramsearch, practice, match, resume, strip-sentences."""
+"""Referee command line: doctor, boot, shot, ramsearch, practice, match, resume, strip-sentences, workspace."""
 import hashlib
 import shutil
 import sys
@@ -135,7 +135,31 @@ def resume_cli(argv: list[str]) -> int:
     return _run(resume_match, load_config(), a.match_dir.resolve(), _screen(a.screen))
 
 
+def workspace_cli(argv: list[str]) -> int:
+    import argparse
+
+    from referee.workspaces import SIDES, add_training_tapes, make_workspace
+
+    ap = argparse.ArgumentParser(prog="python -m referee workspace")
+    ap.add_argument("--side", required=True, choices=SIDES)
+    ap.add_argument("--dest", required=True, type=Path)
+    ap.add_argument("--tapes", nargs="*", type=Path, default=[], help="game tapes to copy in with the sentences removed")
+    a = ap.parse_args(argv)
+    dest = a.dest.expanduser().resolve()
+    if (dest / "BRIEF.md").exists():  # an existing workspace: only add tapes, never touch the player's work
+        if not a.tapes:
+            print(f"{dest} already exists; pass --tapes to add training tapes to it", file=sys.stderr)
+            return 1
+        add_training_tapes(dest, a.tapes)
+    else:
+        make_workspace(Path(__file__).resolve().parent.parent, a.side, dest, a.tapes)
+    print(dest)
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["workspace"]:
+        return workspace_cli(argv[1:])
     if argv[:1] == ["doctor"]:
         return doctor()
     if argv[:1] == ["boot"]:
@@ -158,7 +182,7 @@ def main(argv: list[str]) -> int:
         strip_sentences(Path(argv[1]), Path(argv[2]))
         return 0
     print("usage: python -m referee doctor | boot | shot ... | ramsearch ... | practice ... | match ... | resume DIR "
-          "| strip-sentences SRC DST", file=sys.stderr)
+          "| strip-sentences SRC DST | workspace ...", file=sys.stderr)
     return 2
 
 
