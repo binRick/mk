@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from referee import player as player_mod
 from referee import protocol
 from referee.player import (DISCARDED_MAX, KEEP_MAX, MAX_LINE_BYTES, Answer, PlayerDown, PlayerProcess, player_command,
                             player_run_as, run_as_cleanup)
@@ -318,6 +319,35 @@ async def test_an_over_long_reply_to_an_earlier_decision_is_stale(start):
         "    print(json.dumps({'decision': n, 'frames': [[]] * 12, 'say': 'Fine.'}))"))
     a = await p.ask(decide(5), 20)
     assert a.status == "ok" and a.discarded == ["<line too long>"]
+
+
+@pytest.mark.parametrize("token, stale", [
+    ("-3", True), ("4", True), ("0", True), ("1e2", False), ("5e0", False), ("4.0", False), ("5.5", False),
+    ("04", False), ("-" + "9" * 19, False), ("9" * 19, False), ("true", False), ('"4"', False),
+])
+async def test_an_over_long_line_is_stale_only_with_a_json_integer_decision(start, token, stale):
+    p = await start(py(
+        f"sys.stdout.write('{{\"decision\": {token}, \"pad\": \"' + 'x' * {MAX_LINE_BYTES} + '\"}}\\n')\n"
+        "    print(json.dumps({'decision': n, 'frames': [[]] * 12, 'say': 'Fine.'}))"))
+    a = await p.ask(decide(5), 20)
+    if stale:
+        assert a.status == "ok" and a.discarded == ["<line too long>"]
+    else:
+        assert a.status == "broken" and a.error == "line_too_long"
+
+
+async def test_a_reply_received_in_time_is_not_late_while_the_reader_parses_it(start, monkeypatch):
+    """The reader stamps a line on receipt and parses it after; a deadline that falls in between must wait for it."""
+    real = player_mod._classify
+
+    def slow(data, overlong):
+        time.sleep(0.6)
+        return real(data, overlong)
+
+    monkeypatch.setattr(player_mod, "_classify", slow)
+    p = await start(py("print(json.dumps({'decision': n, 'frames': [[]] * 12, 'say': 'Quick.'}))"))
+    a = await p.ask(decide(1), 0.3)
+    assert a.status == "ok" and a.seconds < 0.3
 
 
 async def test_the_answer_is_never_dropped_behind_stale_lines(start):

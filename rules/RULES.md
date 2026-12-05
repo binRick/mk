@@ -74,8 +74,10 @@ In the finals, each player runs as its own local user account. The screenshot fo
   object (JSON white space around it, a carriage return included, is allowed).
 - A line may be at most 65536 bytes long, not counting its line feed. A longer line is broken. Like any line, it
   is timed by its line feed: one still unfinished when the 20 seconds are up is late. A longer line that starts
-  `{"decision": <n>` with an integer n lower than the current decision is a reply to an expired decision (section
-  5, "Which line answers"); any other longer line is broken.
+  `{"decision": <n>` followed by `,` or `}` (JSON white space allowed around each part), where `<n>` is a JSON
+  integer of at most 18 digits (an optional `-`, then `0` or a digit 1-9 and more digits; no fraction, exponent or
+  leading zero) lower than the current decision, is a reply to an expired decision (section 5, "Which line
+  answers"); any other longer line is broken.
 - JSON is strict (RFC 8259): `NaN`, `Infinity` and `-Infinity` are not JSON, and neither is anything nested
   too deeply for the referee's parser (thousands of levels). Such a line is broken.
 - A line that is not valid UTF-8, an empty or blank line, and a line that is not a JSON object are all broken

@@ -40,6 +40,7 @@ WRITE_TIMEOUT_S = 5.0  # a notify() that can't get into the pipe in this time is
 STOP_WAIT_S = 2.0  # stop(): grace after bye, then after SIGTERM to the group, before SIGKILL
 EXIT_POLL_S = 0.05  # how often the player's exit status is checked
 PIPE_WAIT_S = 2.0  # stop(): how long the pipe readers get to finish once the group is dead
+READER_SYNC_MAX_S = 5.0  # longest wait at a deadline for the reader thread to finish lines received in time
 REASON_SETTLE_S = 0.3  # a down answer waits this long for an exit code to name the reason (it is down already)
 CLEANUP_TIMEOUT_S = 10.0
 SELECT_S = 0.2
@@ -187,6 +188,7 @@ class PlayerProcess:
         self._kept = 0  # lines kept in this window that can't answer it
         self._answered_for: int | None = None  # the decision the reader thread has passed an answer for
         self._eof = False
+        self._reading_since: float | None = None  # receipt time of the chunk the reader thread is still sorting
         self._current: int | None = None
         self._dispatched = 0.0  # monotonic dispatch time of the current decision
         self._pending: asyncio.Future | None = None
@@ -274,6 +276,7 @@ class PlayerProcess:
                 await self._write(message)
                 got = await asyncio.shield(pending)
         except TimeoutError:
+            await self._reader_caught_up(deadline)
             self._drain()  # lines the reader thread has already received count by their receipt time
             if pending.done() and not pending.cancelled():
                 got = pending.result()
@@ -296,6 +299,17 @@ class PlayerProcess:
             self._discard(_shown(text))
             return self._answer("late", None, None, None, timeout_s, dispatched, None)
         return self._judge(text, parsed, problem, decision, dispatched, received)
+
+    async def _reader_caught_up(self, deadline: float) -> None:
+        """At the deadline: wait until the reader thread has handed over every line it received by the deadline (it
+        stamps a chunk on receipt and parses it after), so an answer whose LF came in time is never judged late."""
+        give_up = time.monotonic() + READER_SYNC_MAX_S
+        while time.monotonic() < give_up:
+            with self._inbox_lock:
+                since = self._reading_since
+            if since is None or since > deadline:
+                return
+            await asyncio.sleep(0.002)
 
     async def notify(self, message: dict) -> None:
         """Send a message that needs no reply (game_over, bye). Never raises, never stalls."""
@@ -411,7 +425,8 @@ class PlayerProcess:
                 chunk = os.read(fd, READ_CHUNK)
                 if not chunk:
                     break
-                now = time.monotonic()
+                with self._inbox_lock:  # one step with the stamp: ask() then knows a line received in time is coming
+                    now = self._reading_since = time.monotonic()
                 *parts, rest = chunk.split(b"\n")
                 for part in parts:  # each part ends at an LF: a complete line, received now
                     if head is not None:
@@ -429,9 +444,13 @@ class PlayerProcess:
                         buf.clear()
                     else:
                         buf += rest
+                with self._inbox_lock:
+                    self._reading_since = None
         except OSError:
             pass
         finally:
+            with self._inbox_lock:
+                self._reading_since = None
             os.close(fd)
             self._post(("eof", time.monotonic()))
 
@@ -545,7 +564,11 @@ class PlayerProcess:
             t.join(max(0.0, end - time.monotonic()))
 
 
-_EARLY_DECISION = re.compile(rb'\A\s*\{\s*"decision"\s*:\s*(-?\d{1,18})(?!\d)')
+_JSON_WS = rb"[ \t\r\n]*"
+# An over-long line's decision number: a JSON integer token of at most 18 digits (no fraction, exponent or leading
+# zero), as the value of the line's first key, followed by "," or "}".
+_EARLY_DECISION = re.compile(rb'\A' + _JSON_WS + rb'\{' + _JSON_WS + rb'"decision"' + _JSON_WS + rb':' + _JSON_WS
+                             + rb'(-?(?:0|[1-9][0-9]{0,17}))(?=' + _JSON_WS + rb'[,}])')
 
 
 def _shown(text: str | None) -> str:
