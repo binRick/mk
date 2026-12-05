@@ -1,4 +1,4 @@
-"""Referee command line: doctor, boot, shot, ramsearch."""
+"""Referee command line: doctor, boot, shot, ramsearch, practice, match, resume, strip-sentences."""
 import hashlib
 import shutil
 import sys
@@ -52,6 +52,82 @@ def boot() -> int:
     return 0
 
 
+def _screen(enabled: bool):
+    """The live screen sink, when asked for. The screen is a separate component and is not built yet."""
+    if not enabled:
+        return None
+    try:
+        from referee.screen import start_screen  # type: ignore[import-not-found]
+    except ImportError:
+        raise SystemExit("--screen: the live screen is not available in this build")
+    return start_screen(load_config())
+
+
+def _report(state, match_dir: Path, screen_flag: bool) -> int:
+    """Print how a match ended; exit 2 with the way to resume when a game is paused."""
+    paused = state.paused()
+    if paused:
+        who = paused.get("paused_player") or "no player"
+        print(f"PAUSED {paused['game_id']}: {paused.get('paused_reason')} (player: {who})")
+        print(f"resume with: uv run python -m referee resume {match_dir}" + (" --screen" if screen_flag else ""))
+        return 2
+    sc = state.score()
+    print(f"match over. sets {sc['sets'][0]}-{sc['sets'][1]}; games in the last set {sc['games_in_set'][0]}-{sc['games_in_set'][1]}")
+    return 0
+
+
+def _run(coro_fn, cfg, match_dir: Path, screen_flag: bool, *args) -> int:
+    import asyncio
+
+    state = asyncio.run(coro_fn(cfg, match_dir, *args))
+    return _report(state, match_dir, screen_flag)
+
+
+def _stamp() -> str:
+    import time
+
+    return time.strftime("%Y%m%d-%H%M%S")
+
+
+def match_cli(kind: str, argv: list[str]) -> int:
+    import argparse
+
+    from referee.match import finals_state, practice_state
+
+    ap = argparse.ArgumentParser(prog=f"python -m referee {kind}")
+    ap.add_argument("--p1", required=True)
+    ap.add_argument("--p2", required=True)
+    ap.add_argument("--screen", action="store_true")
+    ap.add_argument("--out", type=Path)
+    if kind == "practice":
+        ap.add_argument("--games", type=int, default=1)
+        ap.add_argument("--p1-char", default="scorpion")
+        ap.add_argument("--p2-char", default="subzero")
+    a = ap.parse_args(argv)
+    cfg = load_config()
+    out = (a.out or cfg.tapes_dir / f"{'practice' if kind == 'practice' else 'finals'}-{_stamp()}").resolve()
+    if (out / "match.json").exists():
+        print(f"{out} already holds a match; resume it instead", file=sys.stderr)
+        return 1
+    state = (practice_state(cfg, a.p1, a.p2, a.games, a.p1_char, a.p2_char) if kind == "practice"
+             else finals_state(cfg, a.p1, a.p2))
+    from referee.match import run_match
+
+    return _run(run_match, cfg, out, a.screen, state, _screen(a.screen))
+
+
+def resume_cli(argv: list[str]) -> int:
+    import argparse
+
+    from referee.match import resume_match
+
+    ap = argparse.ArgumentParser(prog="python -m referee resume")
+    ap.add_argument("match_dir", type=Path)
+    ap.add_argument("--screen", action="store_true")
+    a = ap.parse_args(argv)
+    return _run(resume_match, load_config(), a.match_dir.resolve(), a.screen, _screen(a.screen))
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["doctor"]:
         return doctor()
@@ -65,7 +141,17 @@ def main(argv: list[str]) -> int:
         from referee.devtools import ramsearch
 
         return ramsearch(argv[1:])
-    print("usage: python -m referee doctor | boot | shot ... | ramsearch ...", file=sys.stderr)
+    if argv[:1] in (["practice"], ["match"]):
+        return match_cli(argv[0], argv[1:])
+    if argv[:1] == ["resume"]:
+        return resume_cli(argv[1:])
+    if argv[:1] == ["strip-sentences"] and len(argv) == 3:
+        from referee.tape import strip_sentences
+
+        strip_sentences(Path(argv[1]), Path(argv[2]))
+        return 0
+    print("usage: python -m referee doctor | boot | shot ... | ramsearch ... | practice ... | match ... | resume DIR "
+          "| strip-sentences SRC DST", file=sys.stderr)
     return 2
 
 
