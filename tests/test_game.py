@@ -3,6 +3,7 @@ import dataclasses
 import hashlib
 import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -103,6 +104,22 @@ def test_states_are_pruned(completed_game):
     last = TapeReader(game_dir).last_completed_decision()
     assert kept[-1] == last and all(d % 50 == 0 or d > last - 16 for d in kept)
     assert not list(game_dir.rglob("*.tmp"))
+
+
+async def test_players_get_screenshots_outside_the_tape(emu, cfg, tmp_path, monkeypatch):
+    from referee import protocol
+
+    sent = []
+    real = protocol.decide
+    monkeypatch.setattr(protocol, "decide", lambda *a: sent.append(real(*a)) or sent[-1])
+    game_dir = tmp_path / "g"
+    await run_game(emu, spec("dummy:random:1", "dummy:crash:4", cfg), cfg, game_dir)
+    paths = {Path(m["screenshot"]) for m in sent}
+    assert paths and all(p.exists() and p.parent == tmp_path / "g.shots" for p in paths)
+    assert all(not p.is_relative_to(game_dir) for p in paths)
+    assert all(f.suffix == ".png" and f.is_file() for f in (tmp_path / "g.shots").iterdir())
+    for d in effective_decisions(game_dir):  # the tape's own copy is the same picture
+        assert (game_dir / d["screenshot"]).read_bytes() == (tmp_path / "g.shots" / f"{d['decision']:06d}.png").read_bytes()
 
 
 async def test_broken_player_stands_still(emu, cfg, tmp_path):

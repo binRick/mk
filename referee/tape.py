@@ -23,6 +23,13 @@ def _write_atomic(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
+def shots_dir(game_dir: Path) -> Path:
+    """Where the screenshots sent to the players go: a sibling of the game folder that holds only PNGs. It is not
+    part of the tape (the tape has its own copy in frames/), and replay never reads it."""
+    game_dir = Path(game_dir)
+    return game_dir.parent / f"{game_dir.name}.shots"
+
+
 class TapeWriter:
     def __init__(self, game_dir: Path, meta: dict, start_state: bytes | None = None):
         """Open (or reopen) a tape. A new tape gets start_state, when given, before meta.json, so a folder with

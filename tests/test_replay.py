@@ -41,6 +41,12 @@ def _decision(game_dir, n: int) -> dict:
 
 
 def test_replay_matches_live(emu, cfg, recorded_game):
+    import shutil
+
+    from referee.tape import shots_dir
+
+    assert shots_dir(recorded_game).is_dir()
+    shutil.rmtree(shots_dir(recorded_game))  # the players' copies are not part of the tape
     rep = verify(recorded_game, cfg, emu)
     assert rep.ok and rep.mismatch is None and rep.decisions > 5 and rep.frames >= rep.decisions * 12
 

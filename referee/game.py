@@ -13,7 +13,7 @@ from referee.config import Config
 from referee.emulator import Emulator
 from referee.facts import ROUNDS_TO_WIN_GAME, Facts, Phase, accepts_input, read_facts
 from referee.player import Answer, PlayerDown, PlayerProcess, player_command
-from referee.tape import TapeReader, TapeWriter
+from referee.tape import TapeReader, TapeWriter, shots_dir
 
 SIDES = ("P1", "P2")
 MAX_SKIP_FRAMES = 600  # most frames in one skip record
@@ -213,10 +213,11 @@ class _Game:
         d, n = self.d + 1, self.cfg.frames_per_decision
         png = self.emu.frame_png()
         shot = self.tape.write_screenshot(d, png)
+        player_shot = self._player_screenshot(d, png)
         wall_asked = _wall_ms()
         self._show("asked", d, wall_asked)
         messages = {s: protocol.decide(d, self.spec.game_id, self.spec.set_no, self.spec.game_no,
-                                       len(self.rounds.won) + 1, s, self.seats[s].character, self.dir / shot, f)
+                                       len(self.rounds.won) + 1, s, self.seats[s].character, player_shot, f)
                     for s in SIDES}
         replies = await asyncio.gather(*(self.players[s].ask(messages[s], self.cfg.answer_timeout_s) for s in SIDES))
         answers = dict(zip(SIDES, replies))
@@ -248,6 +249,15 @@ class _Game:
         })
         self.d = d
         return None
+
+    def _player_screenshot(self, d: int, png: bytes) -> Path:
+        """The copy of the screenshot the players are given: in a folder beside the tape that holds only this game's
+        screenshots, so the path a player gets never leads into the tape (records.jsonl, logs/). The tape keeps its
+        own copy in frames/; nothing reads this folder back."""
+        path = shots_dir(self.dir) / f"{d:06d}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(png)
+        return path
 
     def _down(self, d: int, down: dict[str, str], answers: dict[str, Answer]) -> GameResult:
         """Roll back to the last decision before the down side's run of failures, and pause."""

@@ -54,14 +54,15 @@ per game. Only `decide` gets a reply. Do not answer `hello`, `game_over` or `bye
 
 ```json
 {"type": "decide", "decision": 6, "game_id": "set1-game1", "set": 1, "game": 1, "round": 1,
- "side": "P1", "character": "scorpion", "screenshot": "/absolute/path/to/frames/000006.png",
+ "side": "P1", "character": "scorpion", "screenshot": "/absolute/path/to/set1-game1.shots/000006.png",
  "facts": {"timer": 87, "phase": "fighting",
            "p1": {"health": 161, "x": 197, "y": 86, "rounds_won": 0, "character": "scorpion"},
            "p2": {"health": 150, "x": 312, "y": 86, "rounds_won": 0, "character": "subzero"}}}
 ```
 
 - `decision` counts up from 1 within a game. Your reply must carry the same number.
-- `screenshot` is the absolute path of a PNG file of the frozen frame. Read it from disk.
+- `screenshot` is the absolute path of a PNG file of the frozen frame. Read it from disk. It is in a folder that
+  holds only this game's screenshots, outside the game's tape folder.
 - `facts` holds the same facts for both fighters, whichever side you are. `p1` is the left-hand side's
   fighter (Claude's) and `p2` is ChatGPT's.
 
@@ -169,7 +170,9 @@ tips are banned. Fixed text is fine, whatever it says.
   add, drop, pad, reorder or fix buttons. If the model's answer is unusable, send it as it is and let the referee
   count it as broken.
 - **Isolation.** Never read the other player's folder, memory or tapes with sentences in them. Only talk to the
-  referee through the protocol.
+  referee through the protocol. During a game, the only file the referee gives you is the screenshot. Never read
+  the tape folder of a game being played or of any game the other player played: not its `records.jsonl` (both
+  players' replies and sentences), not its `logs/` (both players' stderr) and not its other files.
 - **Model route.** Each side reaches its model only through its own CLI with the user's existing subscription:
   Claude through the `claude` CLI (Claude Code login) and ChatGPT through the `codex` CLI (ChatGPT login). No API
   keys. Any CLI mode is allowed, one call per decision or one long-running streaming session, as long as the model
@@ -204,7 +207,8 @@ allowed (self-play). Practice games write tapes the same way as real games, in `
 shows the match screen on 127.0.0.1 while it runs. `uv run python -m referee doctor` checks the setup.
 
 A *tape* is a folder per game with `meta.json`, `start.state`, `records.jsonl` (one line per decision), `frames/`
-(the screenshots) and `result.json`. A *training tape* is a tape with every `say` and `raw` answer removed. Training
+(the screenshots), `states/`, `logs/` (each player's stderr) and `result.json`. A *training tape* is a tape with
+every `say`, `raw` answer and late reply removed, error text quoted from a player blanked, and no `logs/`. Training
 tapes, if you are given any, are in `tapes/training/`.
 
 ## 9. Your workspace
