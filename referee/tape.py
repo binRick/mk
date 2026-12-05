@@ -24,6 +24,11 @@ def _write_atomic(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
+def _complete(data: bytes) -> bytes:
+    """records.jsonl up to and including its last LF: the records that were written whole."""
+    return data[: data.rfind(b"\n") + 1]
+
+
 def shots_dir(game_dir: Path, root: Path | None = None) -> Path:
     """Where the screenshots sent to the players go: <root>/<match folder>/<game folder>/ under a shots root, or
     without one a sibling of the game folder. It holds only PNGs, is not part of the tape (the tape has its own
@@ -49,8 +54,8 @@ class TapeWriter:
         self._records = self.dir / "records.jsonl"
         self._records.touch()
         data = self._records.read_bytes()
-        if data and not data.endswith(b"\n"):  # a crash left a torn last line: cut it off before appending
-            self._records.write_bytes(data[: data.rfind(b"\n") + 1])
+        if data and not data.endswith(b"\n"):  # a crash left a torn last record: cut it off before appending
+            self._records.write_bytes(_complete(data))
 
     def write_start_state(self, b: bytes) -> None:
         _write_atomic(self.dir / "start.state", b)
@@ -89,19 +94,11 @@ class TapeReader:
         return (self.dir / "start.state").read_bytes()
 
     def _raw_records(self) -> list[dict]:
+        """Every complete record: the file up to its last LF, as TapeWriter keeps it on reopening. Anything after
+        the last LF is a record torn by a crash (cut anywhere, even inside a UTF-8 character) and is not read."""
         path = self.dir / "records.jsonl"
-        lines = path.read_text().split("\n") if path.exists() else []
-        out = []
-        for i, line in enumerate(lines):
-            if not line.strip():
-                continue
-            try:
-                out.append(json.loads(line))
-            except json.JSONDecodeError:
-                if any(l.strip() for l in lines[i + 1:]):
-                    raise
-                break  # torn last line from a crash mid-write
-        return out
+        data = _complete(path.read_bytes()) if path.exists() else b""
+        return [json.loads(line.decode("utf-8")) for line in data.split(b"\n") if line.strip()]
 
     def effective_records(self) -> list[dict]:
         out: list[dict] = []

@@ -1,6 +1,8 @@
 import json
 import zlib
 
+import pytest
+
 from referee.player import player_command
 from referee.tape import TapeReader, TapeWriter, strip_sentences
 
@@ -66,6 +68,25 @@ def test_torn_last_line_ignored_and_next_append_recovers(tmp_path):
     add(w, "d1")
     with (tmp_path / "records.jsonl").open("ab") as f:
         f.write(b'{"type": "decision", "decision": 2, "fra')
+    assert TapeReader(tmp_path).last_completed_decision() == 1
+    add(TapeWriter(tmp_path, {"game": 1}), "d2")
+    assert [x["decision"] for x in TapeReader(tmp_path).effective_records()] == [1, 2]
+
+
+@pytest.mark.parametrize("tail", [
+    "whole record, no LF",  # a complete JSON object whose LF never got written
+    "cut inside a UTF-8 character",
+])
+def test_reader_and_writer_agree_on_a_torn_tail(tmp_path, tail):
+    w = writer(tmp_path)
+    add(w, "d1")
+    record = (json.dumps(dec(2, say="caf" + chr(0xE9)), ensure_ascii=False)).encode()
+    torn = record if tail.startswith("whole") else record[: record.index(chr(0xE9).encode()) + 1]
+    with (tmp_path / "records.jsonl").open("ab") as f:
+        f.write(torn)
+    assert TapeReader(tmp_path).last_completed_decision() == 1  # the reader drops it ...
+    TapeWriter(tmp_path, {"game": 1})
+    assert (tmp_path / "records.jsonl").read_bytes().endswith(b"\n")  # ... and so does the writer, on reopening
     assert TapeReader(tmp_path).last_completed_decision() == 1
     add(TapeWriter(tmp_path, {"game": 1}), "d2")
     assert [x["decision"] for x in TapeReader(tmp_path).effective_records()] == [1, 2]
