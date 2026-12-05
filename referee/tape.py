@@ -140,7 +140,7 @@ _FIXED_REASONS = frozenset({
 _FIXED_REASON = re.compile(r"(exit:-?\d+|start:[A-Za-z]+)")
 # What a training copy keeps of a game folder. Everything else (logs/ with both players' stderr, stray files) stays out.
 _TRAINING_FILES = ("start.state", "result.json")  # meta.json is copied through _training_meta
-_TRAINING_DIRS = ("frames", "states")
+_TRAINING_DIRS = ("states",)  # frames/ is copied per retained decision
 
 
 def _fixed_reason(reason):
@@ -172,7 +172,8 @@ def _training_meta(meta: dict) -> dict:
 
 def strip_sentences(src: Path, dst: Path) -> None:
     """Copy a game folder as a training tape: no player-written text survives. Every answer's say, raw and discarded
-    lines are emptied, a reason that quotes the player is blanked, and logs/ is never copied."""
+    lines are emptied, a reason that quotes the player is blanked, and logs/ is never copied. frames/ gets only the
+    screenshots of retained decisions."""
     src, dst = Path(src), Path(dst)
     dst.mkdir(parents=True, exist_ok=False)
     for name in _TRAINING_FILES:
@@ -183,6 +184,11 @@ def strip_sentences(src: Path, dst: Path) -> None:
     for name in _TRAINING_DIRS:
         if (src / name).is_dir():
             shutil.copytree(src / name, dst / name, ignore=shutil.ignore_patterns("*.tmp"))
+    (dst / "frames").mkdir()
+    for r in TapeReader(src).effective_records():  # only the screenshots of decisions that stand
+        shot = r.get("screenshot") if r["type"] == "decision" else None
+        if shot and (src / shot).is_file() and Path(shot).parent == Path("frames"):
+            shutil.copy2(src / shot, dst / shot)
     out = []
     for r in TapeReader(src)._raw_records():
         for ans in (r.get("answers") or {}).values():

@@ -16,6 +16,7 @@ def writer(tmp_path):
 def dec(d, full=True, say="hello"):
     ans = {s: {"status": "ok", "seconds": 1.5, "raw": "{raw}", "say": say, "reason": None, "discarded": []} for s in ("P1", "P2")}
     r = {"type": "decision", "decision": d, "frame_start": d * 12, "facts": {"x": 1}, "answers": ans,
+         "screenshot": f"frames/{d:06d}.png",
          "applied": {"P1": [["left"]] * 12, "P2": [["HP", d % 5 and "up" or "down"]] * 12}}
     if full:
         r["frame_hashes"] = H
@@ -101,9 +102,12 @@ def test_strip_sentences(tmp_path):
     w = TapeWriter(src, {"game": 1})
     w.write_start_state(b"S")
     w.write_screenshot(1, b"png")
+    w.write_screenshot(3, b"voided")  # left by a voided decision: never exported
     add(w, "skip", "d1", "d2", "rollback:1", "d2")
+    w.write_screenshot(2, b"png2")
     strip_sentences(src, dst)
     assert (dst / "frames" / "000001.png").read_bytes() == b"png" and (dst / "start.state").read_bytes() == b"S"
+    assert sorted(p.name for p in (dst / "frames").iterdir()) == ["000001.png", "000002.png"]
     a = [json.loads(l) for l in (src / "records.jsonl").read_text().splitlines()]
     b = [json.loads(l) for l in (dst / "records.jsonl").read_text().splitlines()]
     for x in b:
@@ -130,7 +134,7 @@ def test_strip_sentences_leaves_no_player_text_anywhere(tmp_path):
                 "discarded": list(discarded)}
 
     late_line = json.dumps({"decision": 6, "frames": [], "say": "SECRET-LATE"})
-    w.append({"type": "decision", "decision": 1, "frame_hashes": H, "answers": {
+    w.append({"type": "decision", "decision": 1, "frame_hashes": H, "screenshot": "frames/000001.png", "answers": {
         "P1": ans("broken", "error:SECRET-ERROR"), "P2": ans("ok", None, [late_line])}})
     w.append({"type": "decision", "decision": 2, "frame_hashes": H, "answers": {
         "P1": ans("broken", "frames:unknown:SECRET-BUTTON"), "P2": ans("broken", "frames:count")}})
@@ -218,6 +222,13 @@ def test_tape_dummy_replays_applied_buttons(tmp_path, cfg):
     assert replies[3]["frames"] == [[]] * 12 and replies[4]["frames"] == [[]] * 12
     assert all(r["say"] == "Replaying tape." for r in replies)
     assert player_command("dummy:tape:a/b:P1", cfg)[0][-4:] == ["--tape", "a/b", "--side", "P1"]
+    # after a resume the first decide is a later decision: its own block, not the tape's first
+    resumed = [{"type": "hello", "frames_per_decision": 12}, {"type": "decide", "decision": 4},
+               {"type": "decide", "decision": 3}, {"type": "bye"}]
+    out = subprocess.run(cmd, cwd=cwd, input="\n".join(json.dumps(m) for m in resumed) + "\n", capture_output=True,
+                         text=True, timeout=30)
+    first, then = (json.loads(l) for l in out.stdout.splitlines())
+    assert first["frames"] == [[]] * 12 and then["frames"] == dec(3)["applied"]["P2"]  # not the tape's first block
     for bad in ("dummy:tape", "dummy:tape:x", "dummy:tape:x:P3"):
         try:
             player_command(bad, cfg)
