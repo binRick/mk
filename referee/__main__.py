@@ -36,14 +36,14 @@ def doctor() -> int:
 def boot() -> int:
     """Write the start state of each match-up and print its SHA-1."""
     from referee.emulator import Emulator
-    from referee.menus import BOOT_SCRIPTS, boot_to_fight, start_state_path
+    from referee.menus import BOOT_SCRIPTS, boot_state_path, boot_to_fight
 
     cfg = load_config()
     emu = Emulator(cfg)
     try:
         for p1, p2 in BOOT_SCRIPTS:
             state = boot_to_fight(emu, p1, p2)
-            path = start_state_path(cfg, p1, p2)
+            path = boot_state_path(cfg, p1, p2)  # this setup's own states folder, never the official start states
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(state)
             print(f"{hashlib.sha1(state).hexdigest()}  {path}")
@@ -52,17 +52,25 @@ def boot() -> int:
     return 0
 
 
-def _screen(enabled: bool):
-    """The live screen sink, when asked for. It binds 127.0.0.1 only; stop it when the command ends."""
+def _screen(enabled: bool, port: int | None = None, fallback: bool = False):
+    """The live screen sink, when asked for. It binds 127.0.0.1 only; stop it when the command ends. port overrides
+    mk.toml (0: any free port). With fallback, a busy port gives way to a free one. The printed URL carries the
+    run's access token: the page and its events answer 403 without it."""
     if not enabled:
         return None
     from referee.screen_server import start_screen
 
+    cfg = load_config()
     try:
-        screen = start_screen(load_config())
+        try:
+            screen = start_screen(cfg, port)
+        except OSError:
+            if not fallback or port == 0:
+                raise
+            screen = start_screen(cfg, 0)
     except OSError as e:
         raise SystemExit(f"--screen: cannot start the screen server: {e}")
-    print(f"screen: {screen.server.url}")
+    print(f"screen: {screen.server.page_url()}", flush=True)
     return screen
 
 
@@ -106,6 +114,7 @@ def match_cli(kind: str, argv: list[str]) -> int:
     ap.add_argument("--p2", required=True)
     ap.add_argument("--screen", action="store_true")
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--port", type=int, help="screen port (default: mk.toml's, or a free one if that is busy; 0: free)")
     if kind == "practice":
         ap.add_argument("--games", type=int, default=1)
         ap.add_argument("--p1-char", default="scorpion")
@@ -116,11 +125,15 @@ def match_cli(kind: str, argv: list[str]) -> int:
     if (out / "match.json").exists():
         print(f"{out} already holds a match; resume it instead", file=sys.stderr)
         return 1
-    state = (practice_state(cfg, a.p1, a.p2, a.games, a.p1_char, a.p2_char) if kind == "practice"
-             else finals_state(cfg, a.p1, a.p2))
+    try:
+        state = (practice_state(cfg, a.p1, a.p2, a.games, a.p1_char, a.p2_char) if kind == "practice"
+                 else finals_state(cfg, a.p1, a.p2))
+    except ValueError as e:  # wrong finals entrants, or a practice pairing with no start state
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
     from referee.match import run_match
 
-    return _run(run_match, cfg, out, _screen(a.screen), state)
+    return _run(run_match, cfg, out, _screen(a.screen, a.port, fallback=kind == "practice"), state)
 
 
 def resume_cli(argv: list[str]) -> int:
@@ -131,8 +144,19 @@ def resume_cli(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="python -m referee resume")
     ap.add_argument("match_dir", type=Path)
     ap.add_argument("--screen", action="store_true")
+    ap.add_argument("--port", type=int, help="screen port (default: mk.toml's; 0: a free one)")
     a = ap.parse_args(argv)
-    return _run(resume_match, load_config(), a.match_dir.expanduser().resolve(), _screen(a.screen))
+    from referee.match import EntrantError, MatchState, verify_finals_entrants
+
+    cfg, match_dir = load_config(), a.match_dir.expanduser().resolve()
+    state = MatchState.load(cfg, match_dir)
+    if state.kind == "finals":
+        try:
+            verify_finals_entrants(cfg, state.p1_spec, state.p2_spec)
+        except EntrantError as e:
+            print(f"refused: {e}", file=sys.stderr)
+            return 1
+    return _run(resume_match, cfg, match_dir, _screen(a.screen, a.port, fallback=state.kind == "practice"))
 
 
 def workspace_cli(argv: list[str]) -> int:

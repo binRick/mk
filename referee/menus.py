@@ -39,4 +39,15 @@ def boot_to_fight(emu: Emulator, p1: str, p2: str) -> bytes:
 
 
 def start_state_path(cfg: Config, p1: str, p2: str) -> Path:
+    """The official start state of a match-up, read only (mk.toml [dirs] start_states)."""
+    return cfg.start_states / f"start-{p1}-{p2}.state"
+
+
+def boot_state_path(cfg: Config, p1: str, p2: str) -> Path:
+    """Where `referee boot` writes a start state: this setup's own states folder ([dirs] states)."""
     return cfg.states_dir / f"start-{p1}-{p2}.state"
+
+
+def available_matchups(cfg: Config) -> list[tuple[str, str]]:
+    """The (P1, P2) character pairings that have a start state. Mirror matches have none."""
+    return [m for m in BOOT_SCRIPTS if start_state_path(cfg, *m).exists()]

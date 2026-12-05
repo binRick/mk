@@ -42,6 +42,7 @@ class GameSpec:
     start_state: Path
     header_label: str
     score: tuple[int, int]
+    decider_flip: dict | None = None  # the deciding game's coin flip, recorded in its meta.json
 
 
 @dataclass(frozen=True)
@@ -125,7 +126,7 @@ def _meta(spec: GameSpec, cfg: Config, emu: Emulator) -> dict:
         "game_no": spec.game_no, "header_label": spec.header_label, "score": list(spec.score),
         "seats": {"P1": seat(spec.p1), "P2": seat(spec.p2)}, "fps": emu.fps, "sample_rate": emu.sample_rate,
         "frames_per_decision": cfg.frames_per_decision, "answer_timeout_s": cfg.answer_timeout_s,
-        "started_wall": _wall_ms(),
+        "started_wall": _wall_ms(), **({"decider_flip": spec.decider_flip} if spec.decider_flip else {}),
     }
 
 

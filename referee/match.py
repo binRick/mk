@@ -3,36 +3,78 @@ at any point (spec §7)."""
 import asyncio
 import json
 import os
+import secrets
+import time
 from dataclasses import asdict
 from pathlib import Path
 
 from referee.config import Config
 from referee.emulator import Emulator
 from referee.game import GameResult, GameSpec, ScreenSink, Seat, run_game
-from referee.menus import start_state_path
+from referee.menus import available_matchups, start_state_path
+from referee.player import configured_player
 from referee.tape import TapeReader
 
 GAMES_TO_WIN_SET = 3
 SETS = ((1, "scorpion", "subzero"), (2, "subzero", "scorpion"))  # (set_no, P1 character, P2 character)
-DECIDER = {"game_id": "decider", "set_no": 3, "game_no": 1, "p1_char": "scorpion", "p2_char": "subzero"}
+DECIDER = {"game_id": "decider", "set_no": 3, "game_no": 1}  # its characters follow the coin flip
 SIDES = ("P1", "P2")
+FINALS_ENTRANTS = {"P1": "claude", "P2": "chatgpt"}  # mk.toml [players.*] key of each seat in the finals
+
+
+class EntrantError(ValueError):
+    """The finals were given the wrong players."""
+
+
+def verify_finals_entrants(cfg: Config, p1_spec: str, p2_spec: str) -> None:
+    """The finals seat Claude's player as P1 and ChatGPT's as P2, from the folders configured in mk.toml
+    [players.*]. Dummies, other folders, the same player twice and reversed seats are refused."""
+    problems = []
+    specs = {"P1": p1_spec, "P2": p2_spec}
+    for side, key in FINALS_ENTRANTS.items():
+        spec = specs[side]
+        if key not in cfg.players:
+            problems.append(f"mk.toml has no [players.{key}]")
+            continue
+        if spec.startswith("dummy:"):
+            problems.append(f"{side} is a dummy ({spec}); the finals need {key}'s player")
+            continue
+        found = configured_player(spec, cfg)
+        if found is None:
+            problems.append(f"{side} {spec} is not a configured player folder; {key}'s is {cfg.players[key].dir}")
+        elif found[0] != key:
+            problems.append(f"{side} must be {key} ({cfg.players[key].dir}), not {found[0]} ({spec})")
+    if p1_spec == p2_spec or (not p1_spec.startswith("dummy:") and configured_player(p1_spec, cfg)
+                              and configured_player(p1_spec, cfg) == configured_player(p2_spec, cfg)):
+        problems.append("the same player is on both sides")
+    if problems:
+        raise EntrantError("; ".join(dict.fromkeys(problems)))
+
+
+def decider_characters(flip: dict) -> tuple[str, str]:
+    """(P1 character, P2 character) of the deciding game, from the coin flip."""
+    return ("scorpion", "subzero") if flip["scorpion"] == "P1" else ("subzero", "scorpion")
 
 
 class MatchState:
     """What has been played, persisted as match.json. Games that are paused are listed, but only complete ones count."""
 
     def __init__(self, cfg: Config, kind: str, p1_spec: str, p2_spec: str, games: list[dict] | None = None,
-                 practice: dict | None = None):
+                 practice: dict | None = None, decider_flip: dict | None = None):
         if kind not in ("finals", "practice"):
             raise ValueError(f"unknown match kind {kind!r}")
         self.cfg, self.kind, self.p1_spec, self.p2_spec = cfg, kind, p1_spec, p2_spec
         self.games: list[dict] = games or []
         self.practice = practice or {}  # games, p1_char, p2_char
+        self.decider_flip = decider_flip  # {"scorpion": "P1" | "P2", "drawn_at": epoch ms}, drawn once
 
     # --- persistence ---------------------------------------------------------------------------------------------
     def to_json(self) -> dict:
-        return {"kind": self.kind, "p1_spec": self.p1_spec, "p2_spec": self.p2_spec, "games": self.games,
-                "practice": self.practice}
+        d = {"kind": self.kind, "p1_spec": self.p1_spec, "p2_spec": self.p2_spec, "games": self.games,
+             "practice": self.practice}
+        if self.decider_flip is not None:
+            d["decider_flip"] = self.decider_flip
+        return d
 
     def save(self, match_dir: Path) -> None:
         match_dir.mkdir(parents=True, exist_ok=True)
@@ -43,7 +85,7 @@ class MatchState:
     @classmethod
     def load(cls, cfg: Config, match_dir: Path) -> "MatchState":
         d = json.loads((Path(match_dir) / "match.json").read_text())
-        return cls(cfg, d["kind"], d["p1_spec"], d["p2_spec"], d["games"], d.get("practice"))
+        return cls(cfg, d["kind"], d["p1_spec"], d["p2_spec"], d["games"], d.get("practice"), d.get("decider_flip"))
 
     # --- the schedule --------------------------------------------------------------------------------------------
     def _complete(self) -> list[dict]:
@@ -71,22 +113,41 @@ class MatchState:
                 return {"game_id": f"set{set_no}-game{n}", "set_no": set_no, "game_no": n, "p1_char": p1c, "p2_char": p2c}
         if self._set_winner(1) != self._set_winner(2) and self._set_winner(DECIDER["set_no"]) is None:
             n = sum(g["set_no"] == DECIDER["set_no"] for g in done) + 1  # a winnerless decider is played again
-            return {**DECIDER, "game_id": "decider" if n == 1 else f"decider-{n}", "game_no": n}
+            p1c, p2c = decider_characters(self.decider_flip) if self.decider_flip else (None, None)
+            return {**DECIDER, "game_id": "decider" if n == 1 else f"decider-{n}", "game_no": n,
+                    "p1_char": p1c, "p2_char": p2c}
         return None
 
+    def needs_decider_flip(self) -> bool:
+        plan = self._plan_next()
+        return plan is not None and plan["set_no"] == DECIDER["set_no"] and self.decider_flip is None
+
+    def draw_decider_flip(self) -> dict:
+        """Flip the coin for the deciding game's characters, once. The seats stay as they are (Claude P1, ChatGPT
+        P2); the flip says which seat plays Scorpion. It comes from the OS's secure random source."""
+        if self.decider_flip is None:
+            self.decider_flip = {"scorpion": SIDES[secrets.randbelow(2)], "drawn_at": int(time.time() * 1000)}
+        return self.decider_flip
+
     def _seat(self, side: str, spec: str, character: str) -> Seat:
-        name = Path(spec).name
+        if self.kind == "finals":
+            return Seat(FINALS_ENTRANTS[side], spec, character)
+        found = configured_player(spec, self.cfg)
+        name = found[0] if found else Path(spec).name  # practice: a copy of a player folder keeps its name
         return Seat(name if name in self.cfg.players else f"dummy-{side.lower()}", spec, character)
 
     def next_game(self) -> GameSpec | None:
         plan = self._plan_next()
         if plan is None:
             return None
+        if plan["p1_char"] is None:
+            raise RuntimeError("the decider's coin has not been flipped (draw_decider_flip, then save)")
         return GameSpec(
             game_id=plan["game_id"], set_no=plan["set_no"], game_no=plan["game_no"],
             p1=self._seat("P1", self.p1_spec, plan["p1_char"]), p2=self._seat("P2", self.p2_spec, plan["p2_char"]),
             start_state=start_state_path(self.cfg, plan["p1_char"], plan["p2_char"]),
-            header_label=self.header_label(plan), score=self.score(plan["set_no"])["games_in_set"])
+            header_label=self.header_label(plan), score=self.score(plan["set_no"])["games_in_set"],
+            decider_flip=self.decider_flip if plan["set_no"] == DECIDER["set_no"] else None)
 
     def score(self, set_no: int | None = None) -> dict:
         """Sets won, and games won in set_no (default: the set being played, or the last one when over)."""
@@ -133,12 +194,22 @@ async def run_match(cfg: Config, match_dir: Path, state: MatchState, screen: Scr
     they are: a finished one is read, an unfinished one is resumed, so this also continues an interrupted match.
     Pass emu to reuse an emulator (a process may hold only one); otherwise one is made and closed here."""
     match_dir = Path(match_dir)
+    if state.kind == "finals":  # again on every resume: the folders in match.json must still be the approved ones
+        verify_finals_entrants(cfg, state.p1_spec, state.p2_spec)
     state.save(match_dir)
     os.chmod(match_dir, 0o700)  # the match folder holds the tapes: the operator's only
     own = emu is None
     emu = emu or Emulator(cfg)
     try:
-        while (spec := state.next_game()) is not None:
+        while True:
+            if state.needs_decider_flip():  # drawn and saved before the decider's folder exists
+                flip = state.draw_decider_flip()
+                state.save(match_dir)
+                print(f"decider coin flip: {flip['scorpion']} plays Scorpion "
+                      f"({'P1' if flip['scorpion'] == 'P2' else 'P2'} plays Sub-Zero)", flush=True)
+            spec = state.next_game()
+            if spec is None:
+                break
             game_dir = match_dir / spec.game_id
             reader = TapeReader(game_dir) if (game_dir / "meta.json").exists() else None
             if reader is not None and (done := reader.result()) is not None:
@@ -163,9 +234,15 @@ async def resume_match(cfg: Config, match_dir: Path, screen: ScreenSink | None =
 
 
 def finals_state(cfg: Config, p1_spec: str, p2_spec: str) -> MatchState:
+    verify_finals_entrants(cfg, p1_spec, p2_spec)
     return MatchState(cfg, "finals", p1_spec, p2_spec)
 
 
 def practice_state(cfg: Config, p1_spec: str, p2_spec: str, games: int, p1_char: str, p2_char: str) -> MatchState:
+    """Any players, any number of games, but only a character pairing that has a start state."""
+    pairs = available_matchups(cfg)
+    if (p1_char, p2_char) not in pairs:
+        listed = ", ".join(f"--p1-char {a} --p2-char {b}" for a, b in pairs) or "none (run: python -m referee boot)"
+        raise ValueError(f"no start state for P1 {p1_char} vs P2 {p2_char}; available: {listed}")
     return MatchState(cfg, "practice", p1_spec, p2_spec,
                       practice={"games": games, "p1_char": p1_char, "p2_char": p2_char})
