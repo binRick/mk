@@ -219,3 +219,10 @@ def test_rules_publish_the_exact_void_cutoff():
     from referee.player import EXIT_POLL_S
 
     assert EXIT_POLL_S <= 0.05
+
+
+def test_rules_publish_the_scoring_point():
+    flat = " ".join(RULES.split())
+    for s in ["a game is scored, and counts, at the moment the referee saves its result, `result.json`",
+              "`game_over` is sent to both players only after that", "It is sent only after the game has been scored"]:
+        assert s in flat, s

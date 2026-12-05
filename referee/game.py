@@ -460,16 +460,18 @@ class _Game:
         return GameResult(self.spec.game_id, "paused", None, list(self.rounds.won), self.d, reason, player)
 
     async def _finish(self) -> GameResult:
-        """Score the game, unless a player was lost after its last answer: then it is down like any other."""
+        """Score the game, unless a player was lost after its last answer: then it is down like any other. Saving
+        result.json is the scoring point: the game counts from then on (a resume finds it finished), and only then
+        is game_over sent to the players."""
         await asyncio.sleep(SCORING_SETTLE_S)
         lost = await self._lost()
         if lost:
             return self._down(self.d, lost)
         winner = self.rounds.winner
-        await asyncio.gather(*(p.notify(protocol.game_over(self.spec.game_id, winner)) for p in self.players.values()))
         result = GameResult(self.spec.game_id, "complete", winner, list(self.rounds.won), self.d, None, None,
                             self.seats[winner].player if winner else None)
-        self.tape.write_result(asdict(result))
+        self.tape.write_result(asdict(result))  # the scoring point
+        await asyncio.gather(*(p.notify(protocol.game_over(self.spec.game_id, winner)) for p in self.players.values()))
         self.tape.prune_states()
         return result
 

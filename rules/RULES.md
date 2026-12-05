@@ -137,7 +137,8 @@ In the finals, each player runs as its own local user account. The screenshot fo
 {"type": "game_over", "game_id": "set1-game1", "winner": "P1"}
 ```
 
-`winner` is `P1`, `P2` or `null` (no winner): the seat that won, in this game's seats.
+`winner` is `P1`, `P2` or `null` (no winner): the seat that won, in this game's seats. It is sent only after
+the game has been scored (section 6).
 
 ### bye (no reply)
 
@@ -217,7 +218,10 @@ A player is *down* only if one of these happens:
 
 - `./run` cannot be started, its process exits within 2 seconds of starting, or the referee cannot write `hello`
   to it;
-- its process exits, at any time from its start until the game has been scored, including after its last answer;
+- its process exits, at any time from its start until the game has been scored, including after its last answer
+  (a game is scored, and counts, at the moment the referee saves its result, `result.json` in the game's tape;
+  `game_over` is sent to both players only after that, and nothing after that moment changes the result or makes
+  the game be played again);
 - it closes its standard output (down at once, even while its process goes on running);
 - the referee cannot write a `decide` message to it (for example because it closed its standard input) while its
   process is still running;

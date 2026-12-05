@@ -96,6 +96,44 @@ async def test_tied_time_out_ends_the_game_with_no_winner(emu, cfg, tmp_path, ch
     assert frames < 5000 < game_mod.MAX_GAME_FRAMES
 
 
+async def test_the_result_is_saved_before_game_over_is_sent(emu, cfg, tmp_path, monkeypatch):
+    """result.json is the scoring point: both players get game_over only once it is on disk."""
+    from referee.player import PlayerProcess
+
+    seen = []
+    real = PlayerProcess.notify
+
+    async def notify(self, message):
+        seen.append((self.side, message["type"], (tmp_path / "result.json").exists()))
+        await real(self, message)
+
+    monkeypatch.setattr(PlayerProcess, "notify", notify)
+    r = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path)
+    assert r.status == "complete"
+    assert sorted(x for x in seen if x[1] == "game_over") == [("P1", "game_over", True), ("P2", "game_over", True)]
+
+
+async def test_a_game_with_a_result_is_finished_on_resume(cfg, tmp_path, monkeypatch):
+    """A crash after result.json is written but before game_over goes out: resume reads the result, plays nothing."""
+    import referee.match as match_mod
+    from referee.match import practice_state, run_match
+
+    game_dir = tmp_path / "practice-1"
+    game_dir.mkdir()
+    (game_dir / "meta.json").write_text("{}")
+    (game_dir / "result.json").write_text(json.dumps({
+        "game_id": "practice-1", "status": "complete", "winner": "P2", "rounds": ["P2", "P2"], "decisions": 7,
+        "paused_reason": None, "paused_player": None, "winner_player": "dummy-p2"}))
+
+    async def never(*a, **kw):
+        pytest.fail("a scored game was played again")
+
+    monkeypatch.setattr(match_mod, "run_game", never)
+    s = await run_match(cfg, tmp_path, practice_state(cfg, "dummy:idle", "dummy:idle", 1, "scorpion", "subzero"),
+                        emu=object())
+    assert s.games[0]["status"] == "complete" and s.games[0]["winner"] == "P2" and s.next_game() is None
+
+
 def test_meta(completed_game, cfg):
     meta = TapeReader(completed_game[1]).meta
     assert meta["rom_sha1"] == cfg.rom_sha1 and meta["core_sha1"] == cfg.core_sha1
