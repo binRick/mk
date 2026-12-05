@@ -73,7 +73,9 @@ def test_runbook_runs_the_approved_players_as_their_own_users():
     assert cfg.players["claude"].run_as == "mkclaude" and cfg.players["chatgpt"].run_as == "mkchatgpt"
     assert "/Users/Shared/mk-shots" in runbook and "run_as" in runbook
     script = (REPO / "ops" / "setup-player-users.sh").read_text()
-    assert "SHOTS=/Users/Shared/mk-shots" in script and "!use_pty" in script and "start_states" in script
+    assert "SHOTS=/Users/Shared/mk-shots" in script and "start_states" in script
+    assert "!use_pty" not in script and "Defaults" not in script  # use_pty stays on for the AI sessions
+    assert "pkill -KILL -u <user>" in runbook
 
 
 def test_rules_publish_the_audit_fixes():

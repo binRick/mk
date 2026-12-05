@@ -96,9 +96,10 @@ The players themselves are never copied: the referee runs each one in place, in 
 
 With `run_as` set, the referee starts a player as
 `sudo -n -u <user> -H env -i HOME=/Users/<user> bash -c '. ~/.mk-env && cd <player dir> && exec ./run'`, and on
-stop kills what is left of its process group with `sudo -n -u <user> /usr/bin/pkill -KILL -g <pgid>`. The setup
-script lets you do both without a password and turns `use_pty` off for these two users, so the player stays in the
-process group the referee knows. The players' screenshots go to `/Users/Shared/mk-shots/<match>/<game>/` (folders
+stop, after the grace that follows `bye`, kills every process of that user with
+`sudo -n -u <user> /usr/bin/pkill -KILL -u <user>` (your own signals can't reach another user's processes). So nothing
+else may run as `mkclaude` or `mkchatgpt` during a practice or finals run. The setup script lets you do both
+without a password; `use_pty` stays on, so an AI session started with `sudo` (steps 3 and 5) never gets your terminal. The players' screenshots go to `/Users/Shared/mk-shots/<match>/<game>/` (folders
 755, files 644, owned by you: both players can read them, neither can change them). The live screen
 (`--screen`) needs the access key in the URL the referee prints; without it the page and its events answer 403.
 

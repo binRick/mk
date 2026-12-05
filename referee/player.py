@@ -73,9 +73,10 @@ def run_as_command(user: str, folder: Path) -> list[str]:
     return ["sudo", "-n", "-u", user, "-H", "env", "-i", f"HOME=/Users/{user}", "bash", "-c", inner]
 
 
-def run_as_cleanup(user: str, pgid: int) -> list[str]:
-    """Kill what is left of a run_as player's process group (the referee's own signals can't reach another user)."""
-    return ["sudo", "-n", "-u", user, "/usr/bin/pkill", "-KILL", "-g", str(pgid)]
+def run_as_cleanup(user: str) -> list[str]:
+    """Kill every process of a run_as player's user. The referee's own signals can't reach another user's processes,
+    and this also catches any that left the player's process group. Nothing else may run as that user meanwhile."""
+    return ["sudo", "-n", "-u", user, "/usr/bin/pkill", "-KILL", "-u", user]
 
 
 def configured_player(spec: str, cfg: Config):
@@ -164,7 +165,8 @@ class PlayerProcess:
 
     def __init__(self, name: str, side: str, cmd: list[str], cwd: Path, log_path: Path, *,
                  frames_per_decision: int = 12, say_max_chars: int = 200, cleanup: list[str] | None = None):
-        """cleanup: a command run after stop() has signalled the group; "{pgid}" in it is replaced by the group id."""
+        """cleanup: a command that kills the player when the referee's signals can't (a run_as player). stop() runs
+        it after the bye grace, before signalling, and once more at the end; "{pgid}" in it is replaced by the group id."""
         self.name, self.side, self.cmd, self.cwd, self.log_path = name, side, cmd, Path(cwd), Path(log_path)
         self.frames_per_decision, self.say_max_chars = frames_per_decision, say_max_chars
         self.cleanup = cleanup
@@ -280,7 +282,14 @@ class PlayerProcess:
             await self._send({"type": "bye"})
             if not self._proc.stdin.is_closing():
                 self._proc.stdin.close()
-            for sig in (None, signal.SIGTERM, signal.SIGKILL):
+            steps = (None, signal.SIGTERM, signal.SIGKILL)
+            if self.cleanup:  # another user's processes: after the bye grace, kill them first (signals hit EPERM)
+                try:
+                    await asyncio.wait_for(self._exited(), STOP_WAIT_S)
+                except TimeoutError:
+                    await self._run_cleanup()
+                steps = (None, signal.SIGKILL)  # only sudo itself is left for our signals
+            for sig in steps:
                 if sig is not None:
                     self._signal_group(sig)
                 try:

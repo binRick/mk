@@ -60,13 +60,9 @@ EOF
 done
 
 echo "== 3. let $OP start commands as the two users without a password (only as them)"
-# use_pty off for these two users: the player stays in the process group the referee started, so the referee's
-# cleanup (sudo -u <user> pkill -KILL -g <pgid>) reaches all of it.
-{
-  printf '%s ALL=(mkclaude,mkchatgpt) NOPASSWD: ALL\n' "$OP"
-  printf 'Defaults>mkclaude !use_pty\n'
-  printf 'Defaults>mkchatgpt !use_pty\n'
-} > /etc/sudoers.d/mk-players
+# use_pty stays on (the default): an unsandboxed AI session started with sudo never gets your terminal. The referee
+# cleans up a run_as player with: sudo -n -u <user> /usr/bin/pkill -KILL -u <user>
+printf '%s ALL=(mkclaude,mkchatgpt) NOPASSWD: ALL\n' "$OP" > /etc/sudoers.d/mk-players
 chmod 440 /etc/sudoers.d/mk-players
 visudo -cf /etc/sudoers.d/mk-players
 

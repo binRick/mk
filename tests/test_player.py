@@ -290,6 +290,20 @@ async def test_stop_runs_the_cleanup_command(cfg, tmp_path):
     assert (tmp_path / f"cleaned-{p.pid}").exists()
 
 
+async def test_cleanup_kills_a_bye_ignoring_player_before_any_signal(cfg, tmp_path):
+    """A run_as player can't be signalled by the referee: after the bye grace the cleanup command runs first. Here it
+    notes the time and kills the group; the player ignores TERM, so a TERM/KILL ladder would take twice as long."""
+    marker = tmp_path / "cleaned"
+    p = PlayerProcess("x", "P1", ["sh", "-c", "trap '' TERM; while :; do sleep 0.1; done"], tmp_path, tmp_path / "l",
+                      cleanup=["sh", "-c", f"echo run >> {shlex.quote(str(marker))}; kill -KILL -{{pgid}}"])
+    await p.start({}, grace_s=0.2)
+    t0 = time.monotonic()
+    await p.stop()
+    took = time.monotonic() - t0
+    assert 1.5 < took < 3.5 and not p.alive and group_gone(p.pid)
+    assert marker.read_text().splitlines()[0] == "run"
+
+
 def test_run_as_wraps_the_player(cfg, tmp_path):
     folder = tmp_path / "it's here"
     players = {**cfg.players, "claude": dataclasses.replace(cfg.players["claude"], dir=folder, run_as="mkclaude")}
@@ -299,7 +313,7 @@ def test_run_as_wraps_the_player(cfg, tmp_path):
                    f". ~/.mk-env && cd {shlex.quote(str(folder))} && exec ./run"]
     assert cwd == c.root  # the operator can't enter the other user's folder
     assert player_run_as(str(folder), c) == "mkclaude" and player_run_as("dummy:idle", c) is None
-    assert run_as_cleanup("mkclaude", 123) == ["sudo", "-n", "-u", "mkclaude", "/usr/bin/pkill", "-KILL", "-g", "123"]
+    assert run_as_cleanup("mkclaude") == ["sudo", "-n", "-u", "mkclaude", "/usr/bin/pkill", "-KILL", "-u", "mkclaude"]
     other = dataclasses.replace(c, players={**players, "claude": dataclasses.replace(players["claude"], run_as=None)})
     assert player_command(str(folder), other) == (["./run"], folder)
 

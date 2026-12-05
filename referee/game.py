@@ -325,7 +325,7 @@ class _Game:
 
     def _cleanup(self, seat: Seat) -> list[str] | None:
         user = player_run_as(seat.spec, self.cfg)
-        return run_as_cleanup(user, "{pgid}") if user else None
+        return run_as_cleanup(user) if user else None
 
     def _lost(self) -> dict[str, str]:
         """The players whose process has gone (exit or closed stdout), as {side: reason}."""
