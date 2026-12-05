@@ -133,6 +133,8 @@ class _Game:
 
     async def run(self, resume: bool) -> GameResult:
         self._open_tape(resume)
+        if hasattr(self.screen, "game_started"):  # optional: lets a live screen follow the match from game to game
+            self._show("game_started", self.spec)
         n = self.cfg.frames_per_decision
         self.players = {
             side: PlayerProcess(seat.player, side, *self.commands[side], self.dir / "logs" / f"{side}.log",

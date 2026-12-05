@@ -53,14 +53,17 @@ def boot() -> int:
 
 
 def _screen(enabled: bool):
-    """The live screen sink, when asked for. The screen is a separate component and is not built yet."""
+    """The live screen sink, when asked for. It binds 127.0.0.1 only; stop it when the command ends."""
     if not enabled:
         return None
+    from referee.screen_server import start_screen
+
     try:
-        from referee.screen import start_screen  # type: ignore[import-not-found]
-    except ImportError:
-        raise SystemExit("--screen: the live screen is not available in this build")
-    return start_screen(load_config())
+        screen = start_screen(load_config())
+    except OSError as e:
+        raise SystemExit(f"--screen: cannot start the screen server: {e}")
+    print(f"screen: {screen.server.url}")
+    return screen
 
 
 def _report(state, match_dir: Path, screen_flag: bool) -> int:
@@ -76,11 +79,15 @@ def _report(state, match_dir: Path, screen_flag: bool) -> int:
     return 0
 
 
-def _run(coro_fn, cfg, match_dir: Path, screen_flag: bool, *args) -> int:
+def _run(coro_fn, cfg, match_dir: Path, screen, *args) -> int:
     import asyncio
 
-    state = asyncio.run(coro_fn(cfg, match_dir, *args))
-    return _report(state, match_dir, screen_flag)
+    try:
+        state = asyncio.run(coro_fn(cfg, match_dir, *args, screen))
+    finally:
+        if screen is not None:
+            screen.close()
+    return _report(state, match_dir, screen is not None)
 
 
 def _stamp() -> str:
@@ -113,7 +120,7 @@ def match_cli(kind: str, argv: list[str]) -> int:
              else finals_state(cfg, a.p1, a.p2))
     from referee.match import run_match
 
-    return _run(run_match, cfg, out, a.screen, state, _screen(a.screen))
+    return _run(run_match, cfg, out, _screen(a.screen), state)
 
 
 def resume_cli(argv: list[str]) -> int:
@@ -125,7 +132,7 @@ def resume_cli(argv: list[str]) -> int:
     ap.add_argument("match_dir", type=Path)
     ap.add_argument("--screen", action="store_true")
     a = ap.parse_args(argv)
-    return _run(resume_match, load_config(), a.match_dir.resolve(), a.screen, _screen(a.screen))
+    return _run(resume_match, load_config(), a.match_dir.resolve(), _screen(a.screen))
 
 
 def main(argv: list[str]) -> int:

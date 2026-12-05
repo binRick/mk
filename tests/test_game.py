@@ -215,6 +215,17 @@ async def test_screen_sees_each_decision_in_order(emu, cfg, tmp_path):
     assert calls[-1] == ("asked", 4)
 
 
+async def test_screen_with_game_started_hook_gets_the_spec_first(emu, cfg, tmp_path):
+    class Hooked(RecordingScreen):
+        def game_started(self, sp):
+            self.calls.append(("game_started", sp.game_id))
+
+    screen = Hooked()
+    sp = spec("dummy:random:1", "dummy:crash:3", cfg)
+    await run_game(emu, sp, cfg, tmp_path, screen=screen)
+    assert screen.calls[0] == ("game_started", sp.game_id)
+
+
 async def test_a_failing_screen_does_not_change_the_game(emu, cfg, tmp_path):
     class Broken(RecordingScreen):
         def frame(self, *a):
