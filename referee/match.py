@@ -69,8 +69,9 @@ class MatchState:
             if self._set_winner(set_no) is None:
                 n = sum(g["set_no"] == set_no for g in done) + 1
                 return {"game_id": f"set{set_no}-game{n}", "set_no": set_no, "game_no": n, "p1_char": p1c, "p2_char": p2c}
-        if self._set_winner(1) != self._set_winner(2) and not any(g["game_id"] == "decider" for g in done):
-            return dict(DECIDER)
+        if self._set_winner(1) != self._set_winner(2) and self._set_winner(DECIDER["set_no"]) is None:
+            n = sum(g["set_no"] == DECIDER["set_no"] for g in done) + 1  # a winnerless decider is played again
+            return {**DECIDER, "game_id": "decider" if n == 1 else f"decider-{n}", "game_no": n}
         return None
 
     def _seat(self, side: str, spec: str, character: str) -> Seat:
@@ -100,7 +101,7 @@ class MatchState:
     def header_label(self, game: dict) -> str:
         if self.kind == "practice":
             return f"PRACTICE · GAME {game['game_no']}"
-        if game["game_id"] == "decider":
+        if game["set_no"] == DECIDER["set_no"]:
             return "FINALS · DECIDER"
         return f"FINALS · SET {game['set_no']} · GAME {game['game_no']} · FIRST TO {GAMES_TO_WIN_SET}"
 
