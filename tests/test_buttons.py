@@ -62,3 +62,23 @@ def test_say_is_checked_exactly_as_sent(say, reason):
 def test_say_is_kept_as_sent():
     r, e = validate_reply({"decision": 6, "frames": [[]] * 12, "say": "  Spaces kept.  "}, 6)
     assert e is None and r.say == "  Spaces kept.  "
+
+
+
+def test_white_space_is_what_str_isspace_accepts():
+    from referee.buttons import is_one_sentence, validate_reply
+
+    for ws in (chr(0xA0), chr(0x3000), chr(0x1F), "\t", " "):  # no-break, ideographic, unit separator, tab, space
+        assert ws.isspace()
+        assert not is_one_sentence(f"Spear.{ws}Then uppercut"), repr(ws)
+        assert validate_reply({"decision": 1, "frames": [[]] * 12, "say": ws * 3}, 1)[1] == "say:empty", repr(ws)
+    assert is_one_sentence("Spear." + chr(0x200B) + "Then")  # a zero-width space is not white space
+
+
+def test_integers_of_any_length_are_read_by_value():
+    from referee.buttons import shown_json, strict_loads
+
+    assert strict_loads('{"decision": -' + "9" * 5000 + "}")["decision"] == -(10 ** 5000 - 1)
+    assert strict_loads('{"decision": 1' + "0" * 9000 + "}")["decision"] == 10 ** 9000
+    assert strict_loads('{"decision": 12}')["decision"] == 12
+    assert shown_json(10 ** 5000).startswith("<") and shown_json([1, "x"]) == '[1, "x"]'

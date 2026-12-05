@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from referee.buttons import Reply, safe_text, strict_loads, validate_reply
+from referee.buttons import Reply, safe_text, shown_json, strict_loads, validate_reply
 from referee.config import Config
 
 DOWN_ERRORS = frozenset({"usage_limit", "auth", "unavailable"})
@@ -501,7 +501,7 @@ class PlayerProcess:
             err = parsed["error"]
             if isinstance(err, str) and err in DOWN_ERRORS:
                 return self._answer("down", None, text, err, seconds, dispatched, received)
-            shown = safe_text(err) if isinstance(err, str) else json.dumps(err)  # json.dumps escapes surrogates
+            shown = safe_text(err) if isinstance(err, str) else shown_json(err)
             return self._answer("broken", None, text, f"error:{shown}", seconds, dispatched, received)
         reply, reason = validate_reply(parsed, decision, self.frames_per_decision, self.say_max_chars)
         if reply is None:

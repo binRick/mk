@@ -352,6 +352,26 @@ async def test_an_over_long_line_is_stale_only_if_its_whole_start_is_in_the_pref
         assert a.status == "broken" and a.error == "line_too_long"
 
 
+@pytest.mark.parametrize("digits", ["-" + "9" * 5000, "1" + "0" * 5000])
+async def test_a_decision_number_over_4300_digits_is_compared_by_value(start, digits):
+    """Python's int() refuses more than 4300 digits; the referee reads the number anyway. A huge negative one is an
+    expired decision (ignored, the wait goes on); a huge positive one is higher than the current one (broken)."""
+    line = '{"decision": ' + digits + ', "frames": [], "say": "x."}'
+    p = await start(py(f"print({line!r})\n"
+                       "    print(json.dumps({'decision': n, 'frames': [[]] * 12, 'say': 'Fine.'}))"))
+    a = await p.ask(decide(5), 20)
+    if digits.startswith("-"):
+        assert a.status == "ok" and len(a.discarded) == 1
+    else:
+        assert a.status == "broken" and a.error == "decision:mismatch"
+
+
+async def test_an_error_value_too_long_to_print_is_broken_not_fatal(start):
+    p = await start(py("print('{\"decision\": ' + str(n) + ', \"error\": ' + '9' * 5000 + '}')"))
+    a = await p.ask(decide(1), 20)
+    assert a.status == "broken" and a.error.startswith("error:<")
+
+
 def test_the_over_long_prefix_is_the_line_limit():
     assert player_mod.OVERLONG_PREFIX_BYTES == MAX_LINE_BYTES == 65536
 

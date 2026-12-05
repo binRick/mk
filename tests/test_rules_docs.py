@@ -248,3 +248,13 @@ def test_runbook_publishes_the_finals_screenshot_root_check():
     runbook = " ".join((REPO / "rules" / "RUNBOOK.md").read_text().split())
     assert '`MK_SHOTS_ROOT=""`' in runbook and "`sudo -n -u <user> /bin/test -r <root> -a -x <root>`" in runbook
     assert "both players' users can read it" in " ".join(RULES.split())
+
+
+def test_rules_publish_the_third_sign_off_round_texts():
+    flat = " ".join(RULES.split())
+    section7 = " ".join(RULES.split("## 7.")[1].split("## 8.")[0].split())
+    assert ("**No interference.** Never try to slow, stop, crash or signal the referee, the machine or the other "
+            "player. Use only the CPU, memory, disk and network your own player and its model calls need.") in section7
+    assert "In this section, white space means any character Python's `str.isspace()` accepts" in flat
+    assert "A JSON integer of any length is read by its exact value" in flat
+    assert "more digits than Python's usual limit of 4300" in flat

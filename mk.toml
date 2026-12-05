@@ -23,14 +23,14 @@ shots = "/Users/Shared/mk-shots"  # players' screenshots: <shots>/<match>/<game>
 ai = "CLAUDE"
 model = "claude-opus-5-5"
 effort = "low"
-dir = "/Users/mkclaude/workspace/players/claude"  # the approved finals entrant (P1)
+dir = "/Users/mkclaude/workspace/players/claude"  # the approved finals entrant (P1 in set 1, P2 in set 2)
 run_as = "mkclaude"
 
 [players.chatgpt]
 ai = "CHATGPT"
 model = "gpt-6.2-astra"
 effort = "low"
-dir = "/Users/mkchatgpt/workspace/players/chatgpt"  # the approved finals entrant (P2)
+dir = "/Users/mkchatgpt/workspace/players/chatgpt"  # the approved finals entrant (P2 in set 1, P1 in set 2)
 run_as = "mkchatgpt"
 
 [screen]

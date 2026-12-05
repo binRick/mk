@@ -28,13 +28,38 @@ def _no_constant(name: str):
     raise ValueError(f"non-standard JSON constant {name}")
 
 
+_INT_CHUNK = 4000  # digits per step when reading an integer longer than Python's int-from-string limit (4300)
+
+
+def _json_int(token: str) -> int:
+    """A JSON integer of any length, by its exact value. int() refuses more than 4300 digits, so a longer one is read
+    in chunks (arithmetic on big integers has no such limit)."""
+    try:
+        return int(token)
+    except ValueError:
+        digits = token.lstrip("-")
+        value = 0
+        for i in range(0, len(digits), _INT_CHUNK):
+            chunk = digits[i:i + _INT_CHUNK]
+            value = value * 10 ** len(chunk) + int(chunk)
+        return -value if token.startswith("-") else value
+
+
 def strict_loads(text: str):
     """json.loads, refusing NaN, Infinity and -Infinity. Raises ValueError for anything that is not strict JSON,
-    including nesting too deep to parse."""
+    including nesting too deep to parse. An integer of any length is read by its value."""
     try:
-        return json.loads(text, parse_constant=_no_constant)
+        return json.loads(text, parse_constant=_no_constant, parse_int=_json_int)
     except RecursionError as e:
         raise ValueError("JSON nested too deeply") from e
+
+
+def shown_json(value) -> str:
+    """value as JSON for a diagnostic. An integer too long to write as text (over 4300 digits) is summarised."""
+    try:
+        return json.dumps(value)  # escapes lone surrogates
+    except ValueError:
+        return "<a value with a number too long to show>"
 
 
 def to_mask(buttons: Iterable[str]) -> int:
@@ -113,8 +138,8 @@ def validate_reply(raw: Any, expected_decision: int, n_frames: int = 12, say_max
         if {"left", "right"} <= held or {"up", "down"} <= held:
             return None, "frames:opposite"
         parsed.append(held)
-    # say is checked exactly as sent; trimming is only used to test that it is not blank.
-    if not say.strip():
+    # say is checked exactly as sent. White space is whatever str.isspace() accepts (RULES.md section 5).
+    if all(c.isspace() for c in say):  # empty, or only white space
         return None, "say:empty"
     if len(say) > say_max:
         return None, "say:too_long"

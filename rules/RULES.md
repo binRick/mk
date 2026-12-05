@@ -83,10 +83,12 @@ Before the finals start or resume, the referee checks that both players' users c
   integer of at most 18 digits (an optional `-`, then `0` or a digit 1-9 and more digits; no fraction, exponent or
   leading zero) lower than the current decision, is a reply to an expired decision (section 5, "Which line
   answers"); any other longer line is broken. Only the first 65536 bytes of a longer line are looked at: the whole
-  of that start, up to and including the `,` or `}`, must lie within them. If white space pushes any of it past
+  of that start, up to and including the `,` or `}`, must lie within them. If JSON white space pushes any of it past
   byte 65536, the line is broken.
 - JSON is strict (RFC 8259): `NaN`, `Infinity` and `-Infinity` are not JSON, and neither is anything nested
-  too deeply for the referee's parser (thousands of levels). Such a line is broken.
+  too deeply for the referee's parser (thousands of levels). Such a line is broken. A JSON integer of any length is
+  read by its exact value, even one with more digits than Python's usual limit of 4300: a `decision` of thousands
+  of digits is compared with the current decision like any other integer (section 5).
 - A line that is not valid UTF-8, an empty or blank line, and a line that is not a JSON object are all broken
   if they arrive while a decision is waiting for its answer (see "Which line answers" in section 5).
 
@@ -190,6 +192,8 @@ A reply is valid only if all of these hold:
 - It is a JSON object with an integer `decision` equal to the question's, a list `frames` and a string `say`.
 - `frames` has exactly 12 entries, each a list of button names from the list above. Unknown names are not valid.
 - No entry holds `left` and `right` together, or `up` and `down` together.
+- In this section, white space means any character Python's `str.isspace()` accepts (for example the no-break space U+00A0 and the
+  ideographic space U+3000, as well as spaces and tabs).
 - `say` is checked exactly as sent; nothing is trimmed first. It is at most 200 characters (Unicode code points,
   spaces included) and it is not empty or only white space. It holds no line break: none of LF, CR, VT, FF, FS, GS,
   RS, NEL (U+0085), LINE SEPARATOR (U+2028) or PARAGRAPH SEPARATOR (U+2029). It holds no unpaired surrogate.
@@ -293,6 +297,8 @@ tips are banned. Fixed text is fine, whatever it says.
 - **Buttons come from the model.** Player code may convert the model's answer into the reply format, but may not
   add, drop, pad, reorder or fix buttons. If the model's answer is unusable, send it as it is and let the referee
   count it as broken.
+- **No interference.** Never try to slow, stop, crash or signal the referee, the machine or the other player. Use
+  only the CPU, memory, disk and network your own player and its model calls need.
 - **Isolation.** Never read the other player's folder, memory or tapes with sentences in them. Never read files
   owned by the other player's user wherever they are (including `/tmp` and `/Users/Shared`, apart from the shared
   screenshot folders), and never inspect the other player's processes (`ps`, `lsof`, `/proc` and the like). Only talk to the
