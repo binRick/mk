@@ -154,6 +154,24 @@ def test_strip_sentences_leaves_no_player_text_anywhere(tmp_path):
     assert any(s.encode() in p.read_bytes() for p in src.rglob("*") if p.is_file() for s in secrets)  # source untouched
 
 
+def test_training_meta_names_no_executable_or_operator_path(tmp_path):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    meta = {"rom_sha1": "abc", "game_id": "set1-game1", "score": [1, 0], "fps": 60.1,
+            "seats": {"P1": {"player": "claude", "spec": "/Users/mkclaude/workspace/players/claude", "character": "scorpion",
+                             "model": "m", "effort": "low"},
+                      "P2": {"player": "dummy-p2", "spec": "dummy:tape:/Users/op/mk-operator/tapes/x:P2",
+                             "character": "subzero", "model": None, "effort": None}},
+            "note": "~/mk-operator/tapes", "elsewhere": "see /home/op/x"}
+    TapeWriter(src, meta, start_state=b"S")
+    strip_sentences(src, dst)
+    out = json.loads((dst / "meta.json").read_text())
+    text = (dst / "meta.json").read_text()
+    assert "spec" not in out["seats"]["P1"] and "spec" not in out["seats"]["P2"]
+    assert "/Users" not in text and "mk-operator" not in text and "/home/" not in text and "~" not in text
+    assert out["seats"]["P1"]["character"] == "scorpion" and out["game_id"] == "set1-game1" and out["score"] == [1, 0]
+    assert json.loads((src / "meta.json").read_text()) == meta  # the source is untouched
+
+
 def test_start_state_is_written_before_meta(tmp_path, monkeypatch):
     """A folder with meta.json always has start.state: a failure writing start.state leaves no meta.json."""
     from referee import tape as tape_mod

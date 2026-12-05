@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -36,9 +37,14 @@ def test_workspace_mk_toml_has_absolute_paths(tmp_path):
     ws = make_workspace(REPO, "chatgpt", tmp_path / "ws")
     mine, theirs = load_config(ws / "mk.toml"), load_config(REPO / "mk.toml")
     assert mine.rom_path == theirs.rom_path and mine.core_path == theirs.core_path
-    assert mine.states_dir == theirs.states_dir and mine.states_dir.is_absolute()
+    assert mine.start_states == theirs.start_states and mine.start_states.is_absolute()  # official, read only
+    assert mine.states_dir == (ws / "states").resolve()  # `referee boot` writes here, never to the official ones
+    assert mine.shots_root is None or "MK_SHOTS_ROOT" in os.environ
+    assert "shots = \"\"" in (ws / "mk.toml").read_text()  # practice screenshots stay beside the tapes
     assert mine.tapes_dir == (ws / "tapes").resolve() and mine.renders_dir == (ws / "renders").resolve()
     assert all(p.dir.is_relative_to(ws.resolve()) for p in mine.players.values())  # only ROM, core and states point out
+    assert all(p.run_as is None for p in mine.players.values()) and "run_as" not in (ws / "mk.toml").read_text()
+    assert "mkclaude" not in (ws / "mk.toml").read_text() and "mkchatgpt" not in (ws / "mk.toml").read_text()
     assert mine.core_sha1 == theirs.core_sha1
 
 

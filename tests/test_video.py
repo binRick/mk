@@ -62,7 +62,7 @@ def test_video_shows_lit_controller(emu, cfg, recorded_game, tmp_path):  # noqa:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="chrome")
             page = browser.new_page(viewport={"width": 1920, "height": 1080})
-            page.goto(f"{server.url}/index.html?mode=capture")
+            page.goto(server.page_url("mode=capture"))
             page.wait_for_function("typeof window.mkRender === 'function'")
             page.evaluate("s => mkRender(s, 0)", state)
             box = page.locator("[data-k=side-left] [data-btn].on").first.bounding_box()

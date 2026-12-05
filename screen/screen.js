@@ -1,3 +1,4 @@
+// The referee's URL carries an access token (?k=), passed on to /events.
 // Modes (?mode=): live (default) follows the referee over SSE; fixture (&f=path) draws one saved state;
 // capture exposes window.mkRender(state, now_ms) for the video renderer and runs no timers.
 import { render } from "./render.mjs";
@@ -12,7 +13,7 @@ const mode = params.get("mode") || "live";
 if (mode === "capture") {
   window.mkRender = (state, now_ms) => render(root, state, now_ms);
 } else if (mode === "fixture") {
-  const state = await (await fetch(params.get("f"))).json();
+  const state = await (await fetch(params.get("f") + "?k=" + encodeURIComponent(params.get("k") || ""))).json();
   await render(root, state, Date.now());
   document.body.dataset.ready = "1";
 } else {
@@ -35,7 +36,7 @@ function live() {
     s.header.fight_time_s = base.t + (f.n - base.n) / 60;
   }
 
-  const es = new EventSource("/events");
+  const es = new EventSource("/events?k=" + encodeURIComponent(params.get("k") || ""));
   es.addEventListener("open", () => { frames.length = 0; });
   es.addEventListener("state", e => {
     state = JSON.parse(e.data);

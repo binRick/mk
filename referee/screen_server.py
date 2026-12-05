@@ -4,14 +4,17 @@ Fire-and-forget: publishing never waits for a browser. Each client has a bounded
 frame events are dropped first.
 """
 import base64
+import hmac
 import json
 import logging
+import secrets
 import threading
 from collections import deque
 from collections.abc import Callable
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from referee.config import Config, PlayerInfo
 from referee.player import Answer
@@ -21,6 +24,7 @@ log = logging.getLogger(__name__)
 
 QUEUE_MAX = 240
 KEEPALIVE_S = 10.0
+PUBLIC_SUFFIXES = (".js", ".mjs", ".css")  # the page's code and style; everything else needs the token
 
 
 class _Client:
@@ -60,10 +64,18 @@ class _Handler(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self) -> None:
-        if self.path.split("?")[0] == "/events":
+        url = urlsplit(self.path)
+        if not url.path.endswith(PUBLIC_SUFFIXES) and not self._token_ok(url.query):
+            self.send_error(403, "token required")
+            return
+        if url.path == "/events":
             self._events()
         else:
             super().do_GET()
+
+    def _token_ok(self, query: str) -> bool:
+        given = parse_qs(query).get("k", [""])[0]
+        return hmac.compare_digest(given.encode(), self.server.token.encode())
 
     def _events(self) -> None:
         self.send_response(200)
@@ -100,6 +112,9 @@ class _HTTPServer(ThreadingHTTPServer):
         super().__init__(addr, handler)
         self._owner = server
 
+    @property
+    def token(self) -> str: return self._owner.token
+
     def add_client(self, c): self._owner._add(c)
     def remove_client(self, c): self._owner._remove(c)
     def snapshot(self): return self._owner._snapshot()
@@ -107,8 +122,10 @@ class _HTTPServer(ThreadingHTTPServer):
 
 class ScreenServer:
     def __init__(self, host: str = "127.0.0.1", port: int = 8765, static_dir: Path = Path("screen"),
-                 snapshot: Callable[[], str | None] | None = None):
-        """snapshot returns the JSON of the latest full state; it is sent to each client as it connects."""
+                 snapshot: Callable[[], str | None] | None = None, token: str | None = None):
+        """snapshot returns the JSON of the latest full state; it is sent to each client as it connects. token is
+        the access key every request but the page's scripts and styles must carry as ?k=; random per run by default."""
+        self.token = token or secrets.token_urlsafe(16)
         self._clients: list[_Client] = []
         self._lock = threading.Lock()
         self._snapshot_fn = snapshot or (lambda: None)
@@ -120,7 +137,12 @@ class ScreenServer:
 
     @property
     def url(self) -> str:
+        """The base URL, without the token."""
         return f"http://{self.host}:{self.port}"
+
+    def page_url(self, query: str = "") -> str:
+        """The page's URL with the access token (and any further query, e.g. "mode=capture")."""
+        return f"{self.url}/index.html?k={self.token}" + (f"&{query}" if query else "")
 
     def set_snapshot(self, fn: Callable[[], str | None]) -> None:
         self._snapshot_fn = fn
@@ -229,9 +251,9 @@ class Publisher:
     stop = close
 
 
-def start_screen(cfg: Config) -> Publisher:
-    """Start the live screen server on the configured host and port (127.0.0.1 by default)."""
+def start_screen(cfg: Config, port: int | None = None) -> Publisher:
+    """Start the live screen server on the configured host and port (127.0.0.1 by default); port overrides it."""
     placeholder = SeatInfo("", "", "", "P1", ""), SeatInfo("", "", "", "P2", "")
     model = ScreenModel("", (0, 0), *placeholder, 60.0, "live")
-    server = ScreenServer(cfg.screen_host, cfg.screen_port, cfg.root / "screen")
+    server = ScreenServer(cfg.screen_host, cfg.screen_port if port is None else port, cfg.root / "screen")
     return Publisher(model, server, cfg.players)

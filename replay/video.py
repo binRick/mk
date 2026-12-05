@@ -57,7 +57,7 @@ def render_video(game_dir: Path, out: Path, cfg: Config, emu: Emulator, start_de
                 page = browser.new_page(viewport={"width": 1920, "height": 1080})
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
-                page.goto(f"{server.url}/index.html?mode=capture")
+                page.goto(server.page_url("mode=capture"))
                 page.wait_for_function("typeof window.mkRender === 'function'")
                 enc = subprocess.Popen(
                     ["ffmpeg", "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", repr(emu.fps), "-i", "-",

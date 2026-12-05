@@ -13,21 +13,25 @@ down_after_failures = 10
 say_max_chars = 200
 
 [dirs]
-states = "states"
+states = "states"              # where `referee boot` writes start states
+start_states = "states"        # the official start states the referee plays from (read only)
 tapes = "tapes"
 renders = "renders"
+shots = "/Users/Shared/mk-shots"  # players' screenshots: <shots>/<match>/<game>/, readable by the player users
 
 [players.claude]
 ai = "CLAUDE"
 model = "claude-opus-5-5"
 effort = "low"
-dir = "players/claude"
+dir = "/Users/mkclaude/workspace/players/claude"  # the approved finals entrant (P1)
+run_as = "mkclaude"
 
 [players.chatgpt]
 ai = "CHATGPT"
 model = "gpt-6.2-astra"
 effort = "low"
-dir = "players/chatgpt"
+dir = "/Users/mkchatgpt/workspace/players/chatgpt"  # the approved finals entrant (P2)
+run_as = "mkchatgpt"
 
 [screen]
 host = "127.0.0.1"

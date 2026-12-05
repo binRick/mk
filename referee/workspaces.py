@@ -31,18 +31,27 @@ def render_brief(side: Side, repo: Path | None = None) -> str:
 
 
 def _workspace_toml(repo: Path) -> str:
-    """The repo's mk.toml with the ROM, core and states paths made absolute (the workspace has none of them)."""
+    """The repo's mk.toml for a workspace: the ROM, core and official start states as absolute paths (read only;
+    the workspace has none of them), the workspace's own states/ for `referee boot`, screenshots beside each
+    practice tape, and each player folder inside the workspace with no run_as."""
     cfg = load_config(repo / "mk.toml")
     absolute = {"rom": cfg.rom_path, "core": cfg.core_path}
+    dirs = {"states": "states", "start_states": str(cfg.start_states), "shots": ""}
     out, section = [], ""
     for line in (repo / "mk.toml").read_text().splitlines():
         m = re.match(r"\s*\[([^\]]+)\]", line)
         if m:
             section = m.group(1)
-        if section in absolute and re.match(r"\s*path\s*=", line):
+        key = re.match(r"\s*(\w+)\s*=", line)
+        key = key.group(1) if key else None
+        if section in absolute and key == "path":
             line = f'path = "{absolute[section]}"'
-        elif section == "dirs" and re.match(r"\s*states\s*=", line):
-            line = f'states = "{cfg.states_dir}"'
+        elif section == "dirs" and key in dirs:
+            line = f'{key} = "{dirs[key]}"'
+        elif section.startswith("players.") and key == "dir":
+            line = f'dir = "players/{section.removeprefix("players.")}"'
+        elif section.startswith("players.") and key == "run_as":
+            continue
         out.append(line)
     return "\n".join(out) + "\n"
 

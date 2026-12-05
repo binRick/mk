@@ -138,7 +138,7 @@ _FIXED_REASONS = frozenset({
 })
 _FIXED_REASON = re.compile(r"(exit:-?\d+|start:[A-Za-z]+)")
 # What a training copy keeps of a game folder. Everything else (logs/ with both players' stderr, stray files) stays out.
-_TRAINING_FILES = ("meta.json", "start.state", "result.json")
+_TRAINING_FILES = ("start.state", "result.json")  # meta.json is copied through _training_meta
 _TRAINING_DIRS = ("frames", "states")
 
 
@@ -146,6 +146,27 @@ def _fixed_reason(reason):
     if reason is None or reason in _FIXED_REASONS or (isinstance(reason, str) and _FIXED_REASON.fullmatch(reason)):
         return reason
     return ""
+
+
+def _no_paths(obj):
+    """obj with every string that names a file path (absolute, or from a home folder) blanked."""
+    if isinstance(obj, dict):
+        return {k: _no_paths(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_no_paths(v) for v in obj]
+    if isinstance(obj, str) and (obj.startswith(("/", "~")) or "/Users/" in obj or "/home/" in obj):
+        return ""
+    return obj
+
+
+def _training_meta(meta: dict) -> dict:
+    """A tape's meta.json for a training copy: no executable or folder of either player (each seat's spec), and no
+    other string naming a path on the operator's machine."""
+    meta = json.loads(_dumps(meta))
+    for seat in (meta.get("seats") or {}).values():
+        if isinstance(seat, dict):
+            seat.pop("spec", None)
+    return _no_paths(meta)
 
 
 def strip_sentences(src: Path, dst: Path) -> None:
@@ -156,6 +177,8 @@ def strip_sentences(src: Path, dst: Path) -> None:
     for name in _TRAINING_FILES:
         if (src / name).is_file():
             shutil.copy2(src / name, dst / name)
+    if (src / "meta.json").is_file():
+        (dst / "meta.json").write_text(_dumps(_training_meta(json.loads((src / "meta.json").read_text()))))
     for name in _TRAINING_DIRS:
         if (src / name).is_dir():
             shutil.copytree(src / name, dst / name, ignore=shutil.ignore_patterns("*.tmp"))

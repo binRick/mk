@@ -60,12 +60,12 @@ def main() -> None:
             page = browser.new_page(viewport={"width": 1920, "height": 1080})
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
-            page.goto(f"{server.url}/index.html?mode=fixture&f=fixtures/decision6.json")
+            page.goto(server.page_url("mode=fixture&f=fixtures/decision6.json"))
             page.wait_for_selector("body[data-ready='1']")
             page.screenshot(path=str(OUT / "decision6.png"))
             boxes["decision6"] = page.evaluate(BOXES_JS, FIXED)
 
-            page.goto(f"{server.url}/index.html?mode=capture")
+            page.goto(server.page_url("mode=capture"))
             page.wait_for_function("typeof window.mkRender === 'function'")
             for name, s, now in [("decision6-thinking", thinking(state, 1_000_000), 1_003_200),
                                  ("decision6-long", long_sentences(state), 0)]:
