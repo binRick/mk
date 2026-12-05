@@ -116,6 +116,66 @@ def test_strip_sentences(tmp_path):
     assert any(x["type"] == "rollback" for x in b)
 
 
+def test_strip_sentences_leaves_no_player_text_anywhere(tmp_path):
+    """logs/, late lines, error replies and unknown button names all quote the player; none of it may survive."""
+    secrets = ["SECRET-SAY", "SECRET-RAW", "SECRET-LATE", "SECRET-ERROR", "SECRET-BUTTON", "SECRET-STDERR"]
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    w = TapeWriter(src, {"game": 1}, start_state=b"S")
+    w.write_screenshot(1, b"png")
+    (src / "logs").mkdir()
+    (src / "logs" / "P2.log").write_text("SECRET-STDERR prompt\n[referee] discarded (waiting for 7): SECRET-LATE\n")
+
+    def ans(status, reason, discarded=()):
+        return {"status": status, "seconds": 1.0, "raw": "SECRET-RAW", "say": "SECRET-SAY", "reason": reason,
+                "discarded": list(discarded)}
+
+    late_line = json.dumps({"decision": 6, "frames": [], "say": "SECRET-LATE"})
+    w.append({"type": "decision", "decision": 1, "frame_hashes": H, "answers": {
+        "P1": ans("broken", "error:SECRET-ERROR"), "P2": ans("ok", None, [late_line])}})
+    w.append({"type": "decision", "decision": 2, "frame_hashes": H, "answers": {
+        "P1": ans("broken", "frames:unknown:SECRET-BUTTON"), "P2": ans("broken", "frames:count")}})
+    w.append({"type": "decision", "decision": 3, "frame_hashes": H, "answers": {
+        "P1": ans("late", None), "P2": ans("broken", "json")}})
+    w.append({"type": "pause", "reason": "P2 down: exit:3", "player": "P2", "decision": 4,
+              "answers": {"P1": ans("ok", None, [late_line]), "P2": ans("down", "exit:3")}})
+    w.write_result({"status": "complete"})
+    strip_sentences(src, dst)
+
+    assert not (dst / "logs").exists()
+    assert (dst / "frames" / "000001.png").read_bytes() == b"png" and (dst / "result.json").exists()
+    for f in dst.rglob("*"):
+        if f.is_file():
+            data = f.read_bytes()
+            assert not [s for s in secrets if s.encode() in data], f
+    recs = [json.loads(l) for l in (dst / "records.jsonl").read_text().splitlines()]
+    answers = [a for r in recs for a in r["answers"].values()]
+    assert all(a["say"] == a["raw"] == "" and a["discarded"] == [] for a in answers)
+    assert [a["reason"] for a in answers] == ["", None, "", "frames:count", None, "json", None, "exit:3"]
+    assert any(s.encode() in p.read_bytes() for p in src.rglob("*") if p.is_file() for s in secrets)  # source untouched
+
+
+def test_start_state_is_written_before_meta(tmp_path, monkeypatch):
+    """A folder with meta.json always has start.state: a failure writing start.state leaves no meta.json."""
+    from referee import tape as tape_mod
+
+    real = tape_mod._write_atomic
+
+    def failing(path, data):
+        if path.name == "start.state":
+            raise OSError("disk full")
+        real(path, data)
+
+    monkeypatch.setattr(tape_mod, "_write_atomic", failing)
+    try:
+        TapeWriter(tmp_path / "g", {"game": 1}, start_state=b"S")
+    except OSError:
+        pass
+    assert not (tmp_path / "g" / "meta.json").exists()
+    monkeypatch.setattr(tape_mod, "_write_atomic", real)
+    TapeWriter(tmp_path / "g", {"game": 1}, start_state=b"S")
+    assert (tmp_path / "g" / "start.state").read_bytes() == b"S" and TapeReader(tmp_path / "g").meta == {"game": 1}
+
+
 def test_prune_keeps_rollback_window(tmp_path):
     w = writer(tmp_path)
     [w.write_state(d, bytes([d % 256]) * 1000) for d in range(1, 131)]

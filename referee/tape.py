@@ -1,6 +1,7 @@
 """Game tapes: an append-only record of a game that supports resume, rollback, replay and training copies."""
 import json
 import os
+import re
 import shutil
 import zlib
 from pathlib import Path
@@ -23,11 +24,15 @@ def _write_atomic(path: Path, data: bytes) -> None:
 
 
 class TapeWriter:
-    def __init__(self, game_dir: Path, meta: dict):
+    def __init__(self, game_dir: Path, meta: dict, start_state: bytes | None = None):
+        """Open (or reopen) a tape. A new tape gets start_state, when given, before meta.json, so a folder with
+        meta.json always has its start.state."""
         self.dir = Path(game_dir)
         (self.dir / "frames").mkdir(parents=True, exist_ok=True)
         (self.dir / "states").mkdir(exist_ok=True)
         if not (self.dir / "meta.json").exists():  # reopening a tape (resume) keeps the original meta
+            if start_state is not None:
+                self.write_start_state(start_state)
             _write_atomic(self.dir / "meta.json", _dumps(meta).encode())
         self._records = self.dir / "records.jsonl"
         self._records.touch()
@@ -114,15 +119,44 @@ class TapeReader:
         return json.loads(p.read_text()) if p.exists() else None
 
 
+# The referee's own reasons for a failed answer. Any other reason quotes the player (an "error:<value>" reply, an
+# unknown button name) and is blanked in training copies.
+_FIXED_REASONS = frozenset({
+    "json", "shape", "decision:mismatch", "frames:count", "frames:opposite", "say:empty", "say:too_long",
+    "say:multi_sentence", "late", "usage_limit", "auth", "unavailable", "not_running", "exit", "stdout_closed",
+})
+_FIXED_REASON = re.compile(r"(exit:-?\d+|start:[A-Za-z]+)")
+# What a training copy keeps of a game folder. Everything else (logs/ with both players' stderr, stray files) stays out.
+_TRAINING_FILES = ("meta.json", "start.state", "result.json")
+_TRAINING_DIRS = ("frames", "states")
+
+
+def _fixed_reason(reason):
+    if reason is None or reason in _FIXED_REASONS or (isinstance(reason, str) and _FIXED_REASON.fullmatch(reason)):
+        return reason
+    return ""
+
+
 def strip_sentences(src: Path, dst: Path) -> None:
-    """Copy a game folder with every answer's say and raw blanked (the training tapes)."""
+    """Copy a game folder as a training tape: no player-written text survives. Every answer's say, raw and discarded
+    lines are emptied, a reason that quotes the player is blanked, and logs/ is never copied."""
     src, dst = Path(src), Path(dst)
-    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("records.jsonl"))
+    dst.mkdir(parents=True, exist_ok=False)
+    for name in _TRAINING_FILES:
+        if (src / name).is_file():
+            shutil.copy2(src / name, dst / name)
+    for name in _TRAINING_DIRS:
+        if (src / name).is_dir():
+            shutil.copytree(src / name, dst / name, ignore=shutil.ignore_patterns("*.tmp"))
     out = []
     for r in TapeReader(src)._raw_records():
         for ans in (r.get("answers") or {}).values():
             for key in ("say", "raw"):
                 if key in ans:
                     ans[key] = ""
+            if "discarded" in ans:
+                ans["discarded"] = []
+            if "reason" in ans:
+                ans["reason"] = _fixed_reason(ans["reason"])
         out.append(_dumps(r) + "\n")
     (dst / "records.jsonl").write_text("".join(out))

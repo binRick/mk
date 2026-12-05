@@ -177,8 +177,7 @@ class _Game:
         if (self.dir / "meta.json").exists():
             raise FileExistsError(f"{self.dir} already holds a tape (resume it instead)")
         start = Path(self.spec.start_state).read_bytes()
-        self.tape = TapeWriter(self.dir, _meta(self.spec, self.cfg, self.emu))
-        self.tape.write_start_state(start)
+        self.tape = TapeWriter(self.dir, _meta(self.spec, self.cfg, self.emu), start_state=start)
         self.emu.load_state(start)
         self.first_frame = self.emu.frame_count
 
