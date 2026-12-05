@@ -187,6 +187,12 @@ P1, and so Scorpion), prints it and records it in `match.json` (and in the decid
 in `match.json` are per entrant (`claude`, `chatgpt`). A `match.json` from a referee older than the seat swap
 is refused; start a new match folder.
 
+Before each game starts, and on every resume, the referee makes sure nothing from an earlier attempt still runs for
+either seat: for each run_as player it runs `sudo -n -u <user> /usr/bin/pkill -KILL -u <user>` and then checks
+with `pgrep -u <user>` (retrying briefly) that nothing is left; for a local player it kills the process group noted
+in the game's `logs/<SEAT>.pid`. If it cannot confirm this it refuses to start ("refused: ...", exit 1) and changes
+nothing; find out what is still running before you resume.
+
 The match pauses itself if a player is down. Resume with (it checks the entrants again):
 
 ```

@@ -2,6 +2,7 @@ import asyncio
 import dataclasses
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 
@@ -271,6 +272,39 @@ async def test_resume_continues_numbering(emu, cfg, tmp_path):
     assert nums == list(range(1, len(nums) + 1)) and len(nums) > 40 and r.decisions == len(nums)
     assert of_type(tmp_path, "resume") and (tmp_path / "meta.json").read_bytes() == meta
     assert rounds_consistent(effective_decisions(tmp_path))  # the round number is carried across the resume
+
+
+async def test_resume_first_kills_a_player_left_by_the_crashed_attempt(emu, cfg, tmp_path):
+    """A referee that crashed never stopped its players. On resume, the old process group noted for the seat is
+    killed before anything is started; one that can't be killed refuses the resume and leaves the tape alone."""
+    import subprocess
+
+    from referee.player import StalePlayerError, _start_time, write_pid_file
+
+    await run_game(emu, spec("dummy:idle", "dummy:crash:3", cfg), cfg, tmp_path)
+    old = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    write_pid_file(tmp_path / "logs" / "P1.pid", old.pid)
+    r = await run_game(emu, spec("dummy:idle", "dummy:crash:5", cfg), cfg, tmp_path, resume=True)
+    assert old.wait(timeout=5) == -9 and r.decisions == 4
+    assert not (tmp_path / "logs" / "P1.pid").exists() and not (tmp_path / "logs" / "P2.pid").exists()
+    if os.getuid() != 0:
+        (tmp_path / "logs" / "P2.pid").write_text(json.dumps({"pgid": 1, "started": _start_time(1)}))
+        before = (tmp_path / "records.jsonl").read_bytes()
+        with pytest.raises(StalePlayerError, match="P2"):
+            await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path, resume=True)
+        assert (tmp_path / "records.jsonl").read_bytes() == before
+
+
+async def test_a_run_as_seat_is_cleared_before_any_player_starts(emu, cfg, tmp_path, monkeypatch):
+    seen = []
+
+    async def fake_clear(label, *, run_as=None, pid_file=None):
+        seen.append((label, run_as, pid_file))
+
+    monkeypatch.setattr(game_mod, "clear_stale", fake_clear)
+    monkeypatch.setattr(game_mod, "player_run_as", lambda s, c: "mkclaude" if s == "dummy:idle" else None)
+    await run_game(emu, spec("dummy:idle", "dummy:crash:1", cfg), cfg, tmp_path)
+    assert seen == [("P1 (dummy-p1)", "mkclaude", None), ("P2 (dummy-p2)", None, tmp_path / "logs" / "P2.pid")]
 
 
 async def test_fresh_run_refuses_an_existing_tape(emu, cfg, tmp_path):

@@ -13,7 +13,8 @@ from referee.buttons import GAME_BUTTONS
 from referee.config import Config
 from referee.emulator import Emulator
 from referee.facts import ROUNDS_TO_WIN_GAME, Facts, Phase, accepts_input, read_facts
-from referee.player import Answer, PlayerDown, PlayerProcess, player_command, player_run_as, run_as_cleanup
+from referee.player import (Answer, PlayerDown, PlayerProcess, clear_stale, player_command, player_run_as,
+                            run_as_cleanup)
 from referee.screen_state import tape_real_time_ms
 from referee.tape import TapeReader, TapeWriter, shots_dir
 
@@ -156,6 +157,11 @@ class _Game:
         self.players: dict[str, PlayerProcess] = {}
 
     async def run(self, resume: bool) -> GameResult:
+        # Nothing from an earlier attempt may still run for either seat (a crashed referee never cleaned up): checked
+        # for both before the tape is touched or either player starts; StalePlayerError refuses to go on.
+        for side, seat in self.seats.items():
+            user = player_run_as(seat.spec, self.cfg)
+            await clear_stale(f"{side} ({seat.player})", run_as=user, pid_file=None if user else self._pid_file(side))
         self._open_tape(resume)
         if hasattr(self.screen, "game_started"):  # optional: lets a live screen follow the match from game to game
             self._show("game_started", self.spec, self.real_time_ms)
@@ -165,7 +171,8 @@ class _Game:
         self.players = {
             side: PlayerProcess(seat.player, side, *self.commands[side], self.dir / "logs" / f"{side}.log",
                                 frames_per_decision=n, say_max_chars=self.cfg.say_max_chars,
-                                cleanup=self._cleanup(seat))
+                                cleanup=self._cleanup(seat),
+                                pid_file=None if player_run_as(seat.spec, self.cfg) else self._pid_file(side))
             for side, seat in self.seats.items()
         }
         try:
@@ -433,6 +440,10 @@ class _Game:
             for p in folder.glob("*.png") if folder.is_dir() else ():
                 if p.stem.isdigit() and int(p.stem) > after:
                     p.unlink()
+
+    def _pid_file(self, side: str) -> Path:
+        """Where a local player's process group is noted while it runs (operator-only, beside its log)."""
+        return self.dir / "logs" / f"{side}.pid"
 
     def _cleanup(self, seat: Seat) -> list[str] | None:
         user = player_run_as(seat.spec, self.cfg)

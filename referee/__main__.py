@@ -92,8 +92,13 @@ def _report(state, match_dir: Path, screen_flag: bool) -> int:
 def _run(coro_fn, cfg, match_dir: Path, screen, *args) -> int:
     import asyncio
 
+    from referee.player import StalePlayerError
+
     try:
         state = asyncio.run(coro_fn(cfg, match_dir, *args, screen))
+    except StalePlayerError as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
     finally:
         if screen is not None:
             screen.close()

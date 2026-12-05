@@ -454,3 +454,91 @@ def test_player_command(cfg):
     for bad in ("dummy:nope", "dummy:idle:3", "dummy:random:x"):
         with pytest.raises(ValueError):
             player_command(bad, cfg)
+
+
+
+# --- leftovers of an earlier attempt (clear_stale) ---
+
+def _group(tmp_path):
+    """A process group like a player's, left running (as by a referee that crashed), with its pid file."""
+    import subprocess
+
+    from referee.player import write_pid_file
+
+    p = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    pid_file = tmp_path / "logs" / "P1.pid"
+    write_pid_file(pid_file, p.pid)
+    return p, pid_file
+
+
+async def test_clear_stale_kills_a_local_player_left_by_an_earlier_attempt(tmp_path):
+    from referee.player import clear_stale
+
+    p, pid_file = _group(tmp_path)
+    await clear_stale("P1", pid_file=pid_file)
+    assert p.wait(timeout=5) == -9 and not pid_file.exists()
+    await clear_stale("P1", pid_file=pid_file)  # nothing noted: nothing to do
+
+
+async def test_clear_stale_leaves_a_process_that_reuses_the_pid_alone(tmp_path):
+    from referee.player import clear_stale
+
+    p, pid_file = _group(tmp_path)
+    try:
+        pid_file.write_text(json.dumps({"pgid": p.pid, "started": "Thu Jan  1 00:00:00 1970"}))
+        await clear_stale("P1", pid_file=pid_file)
+        assert p.poll() is None and not pid_file.exists()
+    finally:
+        p.kill()
+        p.wait()
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root can signal anything")
+async def test_clear_stale_refuses_when_it_cannot_kill_the_leftover(tmp_path):
+    from referee.player import StalePlayerError, _start_time, clear_stale
+
+    pid_file = tmp_path / "P1.pid"
+    pid_file.write_text(json.dumps({"pgid": 1, "started": _start_time(1)}))  # launchd: alive, not ours to kill
+    with pytest.raises(StalePlayerError, match="cannot be killed; not starting"):
+        await clear_stale("P1 (claude)", pid_file=pid_file)
+    pid_file.write_text("{not json")
+    with pytest.raises(StalePlayerError, match="unreadable pid file"):
+        await clear_stale("P1", pid_file=pid_file)
+
+
+async def test_clear_stale_kills_and_checks_a_run_as_user(tmp_path, monkeypatch):
+    """pkill, then pgrep until it finds nothing (exit 1); still there after the tries, or no answer: refused."""
+    from referee.player import StalePlayerError, clear_stale
+
+    calls = tmp_path / "calls"
+    monkeypatch.setattr(player_mod, "run_as_cleanup", lambda u: ["sh", "-c", f"echo kill >> {calls}"])
+    monkeypatch.setattr(player_mod, "STALE_WAIT_S", 0.01)
+    # pgrep finds processes twice, then none
+    monkeypatch.setattr(player_mod, "run_as_check", lambda u: [
+        "sh", "-c", f"echo check >> {calls}; [ $(grep -c check {calls}) -ge 3 ] && exit 1; exit 0"])
+    await clear_stale("P2 (chatgpt)", run_as="mkchatgpt")
+    assert calls.read_text().split() == ["kill", "check"] * 3
+    monkeypatch.setattr(player_mod, "run_as_check", lambda u: ["sh", "-c", "exit 0"])
+    with pytest.raises(StalePlayerError, match="still running after"):
+        await clear_stale("P2", run_as="mkchatgpt")
+    monkeypatch.setattr(player_mod, "run_as_check", lambda u: ["sh", "-c", "exit 3"])
+    with pytest.raises(StalePlayerError, match="cannot check"):
+        await clear_stale("P2", run_as="mkchatgpt")
+
+
+def test_run_as_check_is_pgrep_of_the_user():
+    from referee.player import run_as_check
+
+    assert run_as_check("mkclaude") == ["/usr/bin/pgrep", "-u", "mkclaude"]
+
+
+async def test_a_local_player_notes_its_group_while_it_runs(cfg, tmp_path):
+    cmd, cwd = player_command("dummy:idle", cfg)
+    pid_file = tmp_path / "logs" / "P1.pid"
+    p = PlayerProcess("idle", "P1", cmd, cwd, tmp_path / "idle.log", pid_file=pid_file)
+    await p.start(protocol.hello("idle", "P1", "scorpion", cfg), grace_s=0.2)
+    try:
+        assert json.loads(pid_file.read_text())["pgid"] == p.pid
+    finally:
+        await p.stop()
+    assert not pid_file.exists()

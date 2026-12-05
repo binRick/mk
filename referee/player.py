@@ -16,6 +16,7 @@ import re
 import select
 import shlex
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -44,6 +45,12 @@ READER_SYNC_MAX_S = 5.0  # longest wait at a deadline for the reader thread to f
 REASON_SETTLE_S = 0.3  # a down answer waits this long for an exit code to name the reason (it is down already)
 CLEANUP_TIMEOUT_S = 10.0
 SELECT_S = 0.2
+STALE_TRIES = 10  # before a start: how many times leftovers of an earlier attempt are killed and checked again
+STALE_WAIT_S = 0.2  # ... and the pause between tries
+
+
+class StalePlayerError(RuntimeError):
+    """A player can't be started: something from an earlier attempt may still be running for it."""
 
 
 class PlayerDown(Exception):
@@ -81,6 +88,92 @@ def run_as_cleanup(user: str) -> list[str]:
     """Kill every process of a run_as player's user. The referee's own signals can't reach another user's processes,
     and this also catches any that left the player's process group. Nothing else may run as that user meanwhile."""
     return ["sudo", "-n", "-u", user, "/usr/bin/pkill", "-KILL", "-u", user]
+
+
+def run_as_check(user: str) -> list[str]:
+    """Lists the processes of a run_as player's user: exit 1 means there are none."""
+    return ["/usr/bin/pgrep", "-u", user]
+
+
+def _start_time(pid: int) -> str | None:
+    """The start time ps gives for a process, or None if there is no such process."""
+    p = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
+    return p.stdout.strip() or None if p.returncode == 0 else None
+
+
+def write_pid_file(path: Path, pid: int) -> None:
+    """Note a local player's process group (its pid) and the start time of its leader, for clear_stale()."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"pgid": pid, "started": _start_time(pid)}))
+    os.replace(tmp, path)
+
+
+def _group_left(pgid: int, started: str | None) -> bool:
+    """Whether the process group noted in a pid file still has a live process (zombies don't count): its own leader
+    (same start time), or members of the group after the leader has gone (a group id is not reused while the group
+    exists). A group led by another process with that pid is not ours."""
+    p = subprocess.run(["/bin/ps", "-A", "-o", "pgid=,pid=,stat=,lstart="], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise StalePlayerError(f"cannot list processes (ps exit {p.returncode})")
+    live = {}
+    for line in p.stdout.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) == 4 and parts[0] == str(pgid) and "Z" not in parts[2]:
+            live[int(parts[1])] = parts[3].strip()
+    if not live:
+        return False
+    return pgid not in live or live[pgid] == started
+
+
+async def _exit_code(cmd: list[str]) -> int | None:
+    try:
+        p = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.DEVNULL,
+                                                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        return await asyncio.wait_for(p.wait(), CLEANUP_TIMEOUT_S)
+    except (OSError, TimeoutError):
+        return None
+
+
+async def clear_stale(label: str, *, run_as: str | None = None, pid_file: Path | None = None) -> None:
+    """Before a player is started (a new game or a resume): make sure nothing from an earlier attempt still runs for
+    it, or raise StalePlayerError. A referee that crashed never ran its own clean-up, so an old player (or the model
+    CLI it started) could still be running. A run_as player: kill every process of its user and check with pgrep that
+    none is left. A local player: kill the process group noted in its pid file, if it is still there."""
+    if run_as:
+        check = run_as_check(run_as)
+        for _ in range(STALE_TRIES):
+            await _exit_code(run_as_cleanup(run_as))
+            code = await _exit_code(check)
+            if code == 1:
+                return
+            if code != 0:
+                raise StalePlayerError(f"{label}: cannot check what runs as {run_as} ({' '.join(check)} gave "
+                                       f"{'no exit code' if code is None else f'exit {code}'}); not starting")
+            await asyncio.sleep(STALE_WAIT_S)
+        raise StalePlayerError(f"{label}: processes of {run_as} are still running after {STALE_TRIES} tries to kill "
+                               f"them ({' '.join(run_as_cleanup(run_as))}); not starting")
+    if pid_file is None or not pid_file.exists():
+        return
+    try:
+        noted = json.loads(pid_file.read_text())
+        pgid, started = int(noted["pgid"]), noted.get("started")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise StalePlayerError(f"{label}: unreadable pid file {pid_file} ({type(e).__name__}); not starting") from e
+    denied = False
+    for _ in range(STALE_TRIES):
+        if not _group_left(pgid, started):
+            pid_file.unlink(missing_ok=True)
+            return
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            denied = True
+        await asyncio.sleep(STALE_WAIT_S)
+    how = "cannot be killed" if denied else f"is still running after {STALE_TRIES} kills"
+    raise StalePlayerError(f"{label}: process group {pgid} from an earlier attempt ({pid_file}) {how}; not starting")
 
 
 def configured_player(spec: str, cfg: Config):
@@ -168,12 +261,14 @@ class PlayerProcess:
     """One long-running player talking JSON lines over stdin/stdout. stderr goes to log_path."""
 
     def __init__(self, name: str, side: str, cmd: list[str], cwd: Path, log_path: Path, *,
-                 frames_per_decision: int = 12, say_max_chars: int = 200, cleanup: list[str] | None = None):
+                 frames_per_decision: int = 12, say_max_chars: int = 200, cleanup: list[str] | None = None,
+                 pid_file: Path | None = None):
         """cleanup: a command that kills the player when the referee's signals can't (a run_as player). stop() runs
         it after the bye grace, before signalling, and once more at the end; "{pgid}" in it is replaced by the group id."""
         self.name, self.side, self.cmd, self.cwd, self.log_path = name, side, cmd, Path(cwd), Path(log_path)
         self.frames_per_decision, self.say_max_chars = frames_per_decision, say_max_chars
         self.cleanup = cleanup
+        self.pid_file = pid_file  # where a local player's process group is noted while it runs (see clear_stale)
         self._proc: asyncio.subprocess.Process | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._log: _LogWriter | None = None
@@ -265,6 +360,8 @@ class PlayerProcess:
         finally:
             os.close(out_w)
             os.close(err_w)
+        if self.pid_file is not None:
+            write_pid_file(self.pid_file, self._proc.pid)
         self._threads = [threading.Thread(target=self._read_stdout, args=(out_r,), daemon=True, name=f"{self.side}-out"),
                          threading.Thread(target=self._read_stderr, args=(err_r,), daemon=True, name=f"{self.side}-err")]
         for t in self._threads:
@@ -373,6 +470,13 @@ class PlayerProcess:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._drain()
         self._exit_reason = self._exit_reason or f"exit:{self._proc.returncode}"
+        if self.pid_file is not None:
+            try:
+                os.killpg(self._proc.pid, 0)
+            except ProcessLookupError:  # the whole group is gone: nothing is left to clear on the next start
+                self.pid_file.unlink(missing_ok=True)
+            except PermissionError:
+                pass
         if self._dropped:
             self._note(f"{self._dropped} stdout lines dropped (over {KEEP_MAX} that could not answer a decision)")
         if self._log:

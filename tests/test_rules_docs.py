@@ -226,3 +226,11 @@ def test_rules_publish_the_scoring_point():
     for s in ["a game is scored, and counts, at the moment the referee saves its result, `result.json`",
               "`game_over` is sent to both players only after that", "It is sent only after the game has been scored"]:
         assert s in flat, s
+
+
+def test_rules_and_runbook_publish_the_stale_process_check():
+    flat = " ".join(RULES.split())
+    assert "makes sure nothing from an earlier attempt is still running for it" in flat
+    assert "every process of that user" in flat
+    runbook = " ".join((REPO / "rules" / "RUNBOOK.md").read_text().split())
+    assert "`pgrep -u <user>`" in runbook and "`logs/<SEAT>.pid`" in runbook
