@@ -175,8 +175,8 @@ class _Game:
                 if e is not None and not isinstance(e, PlayerDown):
                     raise e
             down = {s: f"{s} down: {e.reason}" for s, e in zip(SIDES, started) if isinstance(e, PlayerDown)}
-            if down:
-                return self._pause("; ".join(down.values()), ",".join(down))
+            if down:  # paused like a down during play: from the last completed decision
+                return self._down(self.d, down)
             return await self._loop()
         finally:
             await asyncio.gather(*(p.stop() for p in self.players.values()))
@@ -191,12 +191,20 @@ class _Game:
                 raise FileNotFoundError(f"{self.dir}: no saved state for decision {self.d}")
             records = reader.effective_records()
             self.real_time_ms = tape_real_time_ms(records)
+            # A side that was down starts a new run of failures after its pause (a pause record names it and the
+            # decision it came after); any other side's run goes on from the decisions kept.
+            resets: dict[int, set[str]] = {}
+            for r in reader._raw_records():
+                if r["type"] == "pause" and r.get("player") and "at_decision" in r:
+                    resets.setdefault(r["at_decision"], set()).update(r["player"].split(","))
+            self._reset_streaks(resets.get(0, ()))
             for r in records:
                 if r["type"] == "decision":
                     self.rounds.see(r["facts"]["p1"]["rounds_won"], r["facts"]["p2"]["rounds_won"])
                     self.round_no = r.get("round", len(self.rounds.won) + 1)
                     for s, a in r["answers"].items():  # the failure streaks still count after a resume
                         self.failures[s] = 0 if a["status"] == "ok" else self.failures[s] + 1
+                    self._reset_streaks(resets.get(r["decision"], ()))
             self.emu.load_state(state)
             self.cap_from = self.emu.frame_count  # a resume gets a fresh MAX_GAME_FRAMES budget
             self.tape = TapeWriter(self.dir, reader.meta)
@@ -205,7 +213,7 @@ class _Game:
             self.attempt = 1 + sum(r["type"] == "resume" for r in reader._raw_records()) + 1
             self.retained = self.d
             self.tape.append({"type": "resume", "wall": _wall_ms(), "attempt": self.attempt,
-                              "last_retained_decision": self.d})
+                              "last_retained_decision": self.d, "failures": dict(self.failures)})
             self._void_shots(self.d)
             return
         if (self.dir / "meta.json").exists():
@@ -219,7 +227,7 @@ class _Game:
     async def _loop(self) -> GameResult:
         while True:
             await asyncio.sleep(0)  # lets the players' exit watchers run between decisions and skips
-            lost = self._lost()
+            lost = await self._lost()
             if lost:
                 return self._down(self.d, lost)
             f = read_facts(self.emu.ram())
@@ -274,13 +282,8 @@ class _Game:
         answers = dict(zip(SIDES, replies))
         for s, a in answers.items():
             self.failures[s] = 0 if a.status == "ok" else self.failures[s] + 1
-        down = {}
-        for s, a in answers.items():
-            if a.status == "down":
-                down[s] = f"{s} down: {a.error}"
-            elif self.failures[s] >= self.cfg.down_after_failures:
-                down[s] = f"{s} down: {self.failures[s]} failed answers in a row"
-        if down:
+        down = {s: f"{s} down: {a.error}" for s, a in answers.items() if a.status == "down"}
+        if down:  # this decision is void (its frames never run); every completed one stands
             return self._down(d, down, answers)
         self._show("answered", d, answers)
 
@@ -299,7 +302,16 @@ class _Game:
             "frame_hashes": hashes, "wall_done": _wall_ms(),
         })
         self.d = d
+        out = {s: f"{s} down: {self.failures[s]} failed answers in a row" for s in SIDES
+               if self.failures[s] >= self.cfg.down_after_failures}
+        if out:  # the failing decision stands; the match pauses after it
+            return self._down(d, out)
         return None
+
+    def _reset_streaks(self, sides) -> None:
+        for s in sides:
+            if s in self.failures:
+                self.failures[s] = 0
 
     def _player_screenshot(self, d: int, png: bytes) -> Path:
         """The copy of the screenshot the players are given: in a folder that holds only this game's screenshots,
@@ -316,36 +328,32 @@ class _Game:
         return path
 
     def _void_shots(self, after: int) -> None:
-        """Delete the players' screenshots of voided decisions (numbers above after)."""
-        folder = shots_dir(self.dir, self.cfg.shots_root)
-        for p in folder.glob("*.png") if folder.is_dir() else ():
-            if p.stem.isdigit() and int(p.stem) > after:
-                p.unlink()
+        """Delete every screenshot of voided decisions (numbers above after): the players' copies and the tape's."""
+        for folder in (shots_dir(self.dir, self.cfg.shots_root), self.dir / "frames"):
+            for p in folder.glob("*.png") if folder.is_dir() else ():
+                if p.stem.isdigit() and int(p.stem) > after:
+                    p.unlink()
 
     def _cleanup(self, seat: Seat) -> list[str] | None:
         user = player_run_as(seat.spec, self.cfg)
         return run_as_cleanup(user) if user else None
 
-    def _lost(self) -> dict[str, str]:
+    async def _lost(self) -> dict[str, str]:
         """The players whose process has gone (exit or closed stdout), as {side: reason}."""
-        return {s: f"{s} down: {p.exit_reason or 'exit'}" for s, p in self.players.items() if not p.alive}
+        gone = [s for s, p in self.players.items() if not p.alive]
+        return {s: f"{s} down: {await self.players[s].down_reason()}" for s in gone}
 
     def _down(self, d: int, down: dict[str, str], answers: dict[str, Answer] | None = None) -> GameResult:
-        """Roll back to the last decision before the down side's run of failures, and pause. d is the decision that
-        found the player down (or the last completed one, when its process was lost between decisions)."""
-        k = min(d - self.failures[s] for s in down)
+        """Pause; the game will go on from the last completed decision (self.d). Every completed decision stands,
+        failed answers included. d is the decision that found a player down before its frames ran (it is void, and so
+        is its screenshot), or self.d when the down came after a completed decision. The pause record names the
+        decision the game goes on from (at_decision): a resume starts the down side's failure count afresh there."""
         reason = "; ".join(down.values())
-        self.tape.append({"type": "rollback", "to_decision": k, "reason": reason})
-        state = TapeReader(self.dir).state_at(k)
-        if state is None:
-            raise FileNotFoundError(f"{self.dir}: no saved state for decision {k} to roll back to")
-        self.emu.load_state(state)
-        self.d = k
-        self._void_shots(k)
-        detail = {"decision": d}
+        self._void_shots(self.d)
+        detail = {"decision": d, "at_decision": self.d}
         if answers is not None:
             detail["answers"] = {s: _answer_record(a) for s, a in answers.items()}
-        return self._pause(reason, ",".join(down), **detail)
+        return self._pause(reason, ",".join(s for s in SIDES if s in down), **detail)
 
     def _pause(self, reason: str, player: str | None, **detail) -> GameResult:
         self.tape.append({"type": "pause", "reason": reason, "player": player, **detail})
@@ -354,7 +362,7 @@ class _Game:
     async def _finish(self) -> GameResult:
         """Score the game, unless a player was lost after its last answer: then it is down like any other."""
         await asyncio.sleep(SCORING_SETTLE_S)
-        lost = self._lost()
+        lost = await self._lost()
         if lost:
             return self._down(self.d, lost)
         winner = self.rounds.winner

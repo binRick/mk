@@ -155,9 +155,9 @@ async def test_players_get_screenshots_outside_the_tape(emu, cfg, tmp_path, monk
     paths = {Path(m["screenshot"]) for m in sent}
     assert paths and all(p.parent == tmp_path / "g.shots" for p in paths)
     assert all(not p.is_relative_to(game_dir) for p in paths)
-    kept = {p for p in paths if p.exists()}  # decision 4 found P2 down: it was voided and its screenshot deleted
+    kept = {p for p in paths if p.exists()}  # decision 4 found P2 down: it was voided and its screenshots deleted
     assert {p.name for p in paths - kept} == {"000004.png"} and len(kept) == 3
-    assert (game_dir / "frames" / "000004.png").exists()  # the tape keeps it as evidence
+    assert sorted(p.name for p in (game_dir / "frames").iterdir()) == ["000001.png", "000002.png", "000003.png"]
     assert all(f.suffix == ".png" and f.is_file() for f in (tmp_path / "g.shots").iterdir())
     for d in effective_decisions(game_dir):  # the tape's own copy is the same picture
         assert (game_dir / d["screenshot"]).read_bytes() == (tmp_path / "g.shots" / f"{d['decision']:06d}.png").read_bytes()
@@ -173,40 +173,46 @@ async def test_broken_player_stands_still(emu, cfg, tmp_path):
     assert all(d["answers"]["P2"]["status"] == "ok" for d in decisions[3:])
 
 
-async def test_down_player_pauses_and_rolls_back(emu, cfg, tmp_path):
+async def test_down_player_pauses_with_every_completed_decision_standing(emu, cfg, tmp_path):
     r = await run_game(emu, spec("dummy:random:1", "dummy:crash:40", cfg), cfg, tmp_path)
     assert r.status == "paused" and r.paused_player == "P2" and r.winner is None and r.decisions == 39
     assert "P2" in r.paused_reason and "exit" in r.paused_reason
-    assert rollback_record(tmp_path)["to_decision"] == 39
-    assert records(tmp_path)[-1]["type"] == "pause" and records(tmp_path)[-1]["player"] == "P2"
+    assert not of_type(tmp_path, "rollback")
+    pause = records(tmp_path)[-1]
+    assert pause["type"] == "pause" and pause["player"] == "P2" and (pause["decision"], pause["at_decision"]) == (40, 39)
     assert TapeReader(tmp_path).last_completed_decision() == 39
-    assert emu.save_state() == TapeReader(tmp_path).state_at(39)
 
 
 async def test_error_reply_is_down(emu, cfg, tmp_path):
     r = await run_game(emu, spec("dummy:down", "dummy:idle", cfg), cfg, tmp_path)
     assert r.status == "paused" and r.paused_player == "P1" and "usage_limit" in r.paused_reason
-    assert rollback_record(tmp_path)["to_decision"] == 0 and r.decisions == 0
+    assert not of_type(tmp_path, "rollback") and r.decisions == 0
 
 
-async def test_ten_failures_in_a_row_is_down(emu, cfg, tmp_path):
+async def test_ten_failures_in_a_row_is_down_after_the_tenth(emu, cfg, tmp_path):
+    """No rollback over the failures: all ten decisions stand and the game pauses after the tenth. On resume the
+    down side's count starts again, so it is down again ten decisions later, not at once."""
     r = await run_game(emu, spec("dummy:random:1", "dummy:broken", cfg), cfg, tmp_path)
-    assert r.status == "paused" and r.paused_player == "P2" and r.decisions == 0
-    assert str(cfg.down_after_failures) in r.paused_reason
-    assert rollback_record(tmp_path)["to_decision"] == 0
-    assert max(d["decision"] for d in of_type(tmp_path, "decision")) == cfg.down_after_failures - 1
-    assert effective_decisions(tmp_path) == []
+    n = cfg.down_after_failures
+    assert r.status == "paused" and r.paused_player == "P2" and r.decisions == n
+    assert str(n) in r.paused_reason and not of_type(tmp_path, "rollback")
+    assert [d["decision"] for d in effective_decisions(tmp_path)] == list(range(1, n + 1))
+    assert all(d["answers"]["P2"]["status"] == "broken" for d in effective_decisions(tmp_path))
+    assert records(tmp_path)[-1]["at_decision"] == n
+    again = await run_game(emu, spec("dummy:random:1", "dummy:broken", cfg), cfg, tmp_path, resume=True)
+    assert again.paused_player == "P2" and again.decisions == 2 * n
+    assert of_type(tmp_path, "resume")[-1]["failures"] == {"P1": 0, "P2": 0}
 
 
 async def test_late_answers_stand_still_and_count_toward_down(emu, cfg, tmp_path):
     fast = dataclasses.replace(cfg, answer_timeout_s=0.2, down_after_failures=3)
     r = await run_game(emu, spec("dummy:idle", "dummy:slow:1", fast), fast, tmp_path)
-    assert r.status == "paused" and r.paused_player == "P2" and "3" in r.paused_reason
-    voided = of_type(tmp_path, "decision")
-    assert [d["decision"] for d in voided] == [1, 2]
-    for d in voided:
+    assert r.status == "paused" and r.paused_player == "P2" and "3" in r.paused_reason and r.decisions == 3
+    kept = effective_decisions(tmp_path)
+    assert [d["decision"] for d in kept] == [1, 2, 3]
+    for d in kept:
         assert d["answers"]["P2"]["status"] == "late" and d["applied"]["P2"] == [[]] * cfg.frames_per_decision
-    assert rollback_record(tmp_path)["to_decision"] == 0
+    assert not of_type(tmp_path, "rollback")
 
 
 async def test_missing_player_command_pauses_before_first_decision(emu, cfg, tmp_path):
@@ -242,12 +248,12 @@ async def test_stuck_game_pauses(emu, cfg, tmp_path, monkeypatch):
 
 async def test_exit_after_the_last_answer_is_down_before_scoring(emu, cfg, tmp_path):
     """The tied time-out game ends after a known number of decisions. P2 answers the last one and exits: the game is
-    not scored; P2 is down and the game rolls back to that last decision, as for any down. Resumed, it is scored."""
+    not scored; P2 is down and the game pauses after that last decision, as for any down. Resumed, it is scored."""
     first = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path / "a")
     last = first.decisions
     r = await run_game(emu, spec("dummy:idle", f"dummy:quit:{last}", cfg), cfg, tmp_path / "b")
     assert r.status == "paused" and r.paused_player == "P2" and "exit:0" in r.paused_reason
-    assert rollback_record(tmp_path / "b")["to_decision"] == last and r.decisions == last
+    assert records(tmp_path / "b")[-1]["at_decision"] == last and r.decisions == last
     assert TapeReader(tmp_path / "b").result() is None
     again = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path / "b", resume=True)
     assert again.status == "complete" and again.winner is None and again.decisions == last
@@ -255,13 +261,16 @@ async def test_exit_after_the_last_answer_is_down_before_scoring(emu, cfg, tmp_p
 
 async def test_resume_keeps_the_failure_streak(emu, cfg, tmp_path):
     """P2 is broken every time; P1 crashes at decision 3 with P2 two failures into its streak (down after 4). After
-    the resume, P2's streak goes on from the retained decisions: it is down at decision 4, not 6."""
+    the resume, P2's streak goes on from the retained decisions: it is down after decision 4, not 6. Its own down
+    starts its count again: resumed once more, it is down after decision 8."""
     four = dataclasses.replace(cfg, down_after_failures=4)
     r = await run_game(emu, spec("dummy:crash:3", "dummy:broken", four), four, tmp_path)
-    assert r.paused_player == "P1" and rollback_record(tmp_path)["to_decision"] == 2
+    assert r.paused_player == "P1" and r.decisions == 2
     r = await run_game(emu, spec("dummy:idle", "dummy:broken", four), four, tmp_path, resume=True)
     assert r.status == "paused" and r.paused_player == "P2" and "4 failed answers" in r.paused_reason
-    assert records(tmp_path)[-1]["decision"] == 4 and rollback_record(tmp_path)["to_decision"] == 0
+    assert records(tmp_path)[-1]["at_decision"] == 4 and r.decisions == 4
+    r = await run_game(emu, spec("dummy:idle", "dummy:broken", four), four, tmp_path, resume=True)
+    assert r.paused_player == "P2" and r.decisions == 8
 
 
 async def test_rollback_voids_screenshots_and_counts_attempts(emu, cfg, tmp_path, monkeypatch):
@@ -275,6 +284,7 @@ async def test_rollback_voids_screenshots_and_counts_attempts(emu, cfg, tmp_path
     assert {(m["decision"], m["attempt"], m["last_retained_decision"]) for m in sent} == {(d, 1, 0) for d in (1, 2, 3, 4)}
     shots = tmp_path / "g.shots"
     assert sorted(p.name for p in shots.iterdir()) == ["000001.png", "000002.png", "000003.png"]
+    assert sorted(p.name for p in (game_dir / "frames").iterdir()) == ["000001.png", "000002.png", "000003.png"]
     sent.clear()
     await run_game(emu, spec("dummy:idle", "dummy:crash:6", cfg), cfg, game_dir, resume=True)
     assert sorted({(m["decision"], m["attempt"], m["last_retained_decision"]) for m in sent}) == [(4, 2, 3), (5, 2, 3), (6, 2, 3)]
@@ -311,6 +321,18 @@ async def test_resumed_stuck_game_gets_a_fresh_frame_budget(emu, cfg, tmp_path, 
     monkeypatch.setattr(game_mod, "MAX_GAME_FRAMES", 30000)
     done = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path, resume=True)
     assert done.status == "complete" and done.winner is None  # the tied time-out, reached across the resumes
+
+
+async def test_a_start_failure_on_resume_pauses_like_a_down_in_play(emu, cfg, tmp_path):
+    r = await run_game(emu, spec("dummy:idle", "dummy:crash:5", cfg), cfg, tmp_path)
+    assert r.decisions == 4
+    r = await run_game(emu, spec("players/does-not-exist", "dummy:idle", cfg), cfg, tmp_path, resume=True)
+    assert r.status == "paused" and r.paused_player == "P1" and r.decisions == 4
+    pause = records(tmp_path)[-1]
+    assert pause["type"] == "pause" and pause["at_decision"] == 4 and pause["player"] == "P1"
+    assert [d["decision"] for d in effective_decisions(tmp_path)] == [1, 2, 3, 4]
+    r = await run_game(emu, spec("dummy:idle", "dummy:crash:6", cfg), cfg, tmp_path, resume=True)
+    assert r.decisions == 5 and of_type(tmp_path, "resume")[-1]["attempt"] == 3
 
 
 async def test_lone_surrogates_in_replies_are_recorded_not_fatal(emu, cfg, tmp_path):

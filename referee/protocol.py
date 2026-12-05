@@ -23,7 +23,7 @@ def decide(decision: int, game_id: str, set_no: int, game_no: int, round_no: int
            character: str, screenshot: Path, facts: Facts, *, attempt: int = 1,
            last_retained_decision: int = 0) -> dict:
     """attempt: 1, plus one for each resume of this game. last_retained_decision: the decision the attempt went on
-    from; decisions numbered above it in earlier attempts were voided by a rollback."""
+    from; decisions numbered above it in earlier attempts were asked but never completed, and are void."""
     return {
         "type": "decide",
         "decision": decision,

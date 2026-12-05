@@ -19,7 +19,8 @@ file, byte for byte.
   change. The next game is a new game with the next number in the set (for example `set1-game4` after
   `set1-game3`), started from the beginning with the same characters. A set goes on until a side has won 3 games. A
   deciding game with no winner is played again as a new game, `decider-2`, then `decider-3` and so on, until one has
-  a winner.
+  a winner. In the messages, the deciding game is set 3: its `game_id` is `decider` (then `decider-2`,
+  `decider-3`, ...), `set` is 3 and `game` is N for `decider-N` (1 for `decider`).
 - Colours on the match screen follow the character: Scorpion is orange, Sub-Zero is blue.
 - Models: Claude uses claude-opus-5-5 on low effort through the `claude` CLI. ChatGPT uses gpt-6.2-astra on low
   effort through the `codex` CLI. Both are fixed for the whole match.
@@ -70,7 +71,12 @@ In the finals, each player runs as its own local user account. The screenshot fo
 
 - Each line is UTF-8 and ends with a line feed (LF, `\n`). Each message you send is one line holding one JSON
   object (JSON white space around it, a carriage return included, is allowed).
-- A line may be at most 65536 bytes long, not counting its line feed. A longer line is broken.
+- A line may be at most 65536 bytes long, not counting its line feed. A longer line is broken. Like any line, it
+  is timed by its line feed: one still unfinished when the 20 seconds are up is late. A longer line that starts
+  `{"decision": <n>` with an integer n lower than the current decision is a reply to an expired decision (section
+  5, "Which line answers"); any other longer line is broken.
+- JSON is strict (RFC 8259): `NaN`, `Infinity` and `-Infinity` are not JSON, and neither is anything nested
+  too deeply for the referee's parser (thousands of levels). Such a line is broken.
 - A line that is not valid UTF-8, an empty or blank line, and a line that is not a JSON object are all broken
   if they arrive while a decision is waiting for its answer (see "Which line answers" in section 5).
 
@@ -99,14 +105,15 @@ In the finals, each player runs as its own local user account. The screenshot fo
 - `round` is the round being played: 1 for the first round of the game, plus one each time a new round starts
   (after its intro), drawn rounds included. It stays the same during "FINISH HIM".
 - `attempt` is 1 for a game played straight through, plus one each time the game is resumed (section 6).
-  `last_retained_decision` is the decision this attempt went on from (0 in attempt 1). Decisions numbered above it
-  in earlier attempts were voided: the game was rolled back, and those numbers are used again.
+  `last_retained_decision` is the decision this attempt went on from (0 in attempt 1): the last decision completed
+  before the pause. A decision numbered above it in an earlier attempt was asked but never completed (its frames
+  never ran), so it was voided and its number is used again.
 - `screenshot` is the absolute path of a PNG file of the frozen frame. Read it from disk. It is in a folder that
   holds only this game's screenshots, outside the game's tape folder. In the finals the path is
   `/Users/Shared/mk-shots/<match>/<game>/<NNNNNN>.png` (`<NNNNNN>`: the decision number in six digits). Practice runs
   in your workspace put the folder beside the game's tape folder, as `<game>.shots/`.
-- `facts` holds the same facts for both fighters, whichever side you are. `p1` is the left-hand side's
-  fighter (Claude's) and `p2` is ChatGPT's.
+- `facts` holds the same facts for both fighters, whichever side you are. `p1` is P1's fighter (Claude's),
+  wherever it stands on the screen, and `p2` is P2's fighter (ChatGPT's), wherever it stands.
 
 ### The facts
 
@@ -144,14 +151,16 @@ nothing). `say` explains the move in one sentence. It is shown on the match scre
 
 ### A down signal
 
-If your model cannot answer because of a login or limit problem, you may send this instead of a reply:
+If your model cannot answer because its CLI reports a login or limit problem, you may send this instead of a reply:
 
 ```json
 {"decision": 6, "error": "usage_limit"}
 ```
 
 `error` is `usage_limit`, `auth` or `unavailable`. It means "I am down" (section 6). Like a reply, it must carry
-the current decision number as an integer; otherwise it is broken. Any other `error` value is broken.
+the current decision number as an integer; otherwise it is broken. Any other `error` value is broken. Send it only
+when the CLI has actually reported such an error. A player must never signal down, exit or close its output on
+purpose (for example to escape a bad position).
 
 ## 4. Buttons
 
@@ -190,28 +199,43 @@ Anything else is *broken*. No answer within 20 seconds is *late*.
   sent after it does not replace it.
 - A line that arrives while no decision is waiting (for example a late reply, after the referee has moved on) is
   logged and ignored.
+- Lines are taken in the order their line feeds arrive. The first line that can answer the waiting decision is
+  always judged, however many other lines came before it; of the lines that cannot answer it, only the first 200
+  are logged and the rest are counted.
 
 ## 6. Slow versus down
 
 A slow, wrong or unparseable answer counts as late or broken, and the match goes on: that is part of the contest.
 A player is *down* only if one of these happens:
 
-- `./run` cannot be started, or its process exits within 2 seconds of starting;
+- `./run` cannot be started, its process exits within 2 seconds of starting, or the referee cannot write `hello`
+  to it;
 - its process exits, at any time from its start until the game has been scored, including after its last answer;
-- it closes its standard output while its process goes on running (counted like an exit);
+- it closes its standard output (down at once, even while its process goes on running);
+- the referee cannot write a `decide` message to it (for example because it closed its standard input) while its
+  process is still running;
 - it sends an `error` reply of `usage_limit`, `auth` or `unavailable` (section 3);
 - it fails 10 decisions in a row (10 decisions in a row that were late or broken).
 
 The run of failures counts within one game and starts again from 0 at each new game. A pause and resume do not reset
-it: on resume, each side's run is counted again from the decisions that were kept.
+it, except for the side that was down: its run starts again from 0 after its pause. The other side's run is counted
+on from the decisions that were kept.
 
 When a player is down, the referee pauses the whole match and says which player and why. It sends both players
-`bye` (without `game_over`) and stops them. It rolls back to the last decision before the run of failures (the
-last completed decision, if the player had no failures) and waits to be resumed. On resume, the players are
-started again and both are asked again from the rollback point, with `attempt` one higher (section 3).
+`bye` (without `game_over`) and stops them, and waits to be resumed. Nothing is rolled back over a player's
+failures: every completed decision stands, late and broken ones included. For 10 failures in a row, the 10th
+decision is completed (its frames run, with no buttons for the failing side) and the pause comes after it. When a
+player is found down while a decision is being asked (it exits, closes its output, cannot be written to or sends an
+`error` signal), that decision is not completed: its frames never run and it is void, for both sides.
 
-What survives a rollback: the decisions up to `last_retained_decision` stand, and the game goes on from exactly the
-state after that decision. Everything after it is void. The screenshots of voided decisions are deleted. A restarted
+The referee also pauses the match when a game is stuck (30000 frames, about 8 minutes of game time, in one attempt
+without the game ending), and a match stopped by a referee crash or by the operator is paused where it stopped. A
+pause of either kind is resumed like one for a down player.
+
+On resume, the players are started again and the game goes on from exactly the state after the last completed
+decision, which is `last_retained_decision`; the next decision is asked with `attempt` one higher (section 3). Each
+resume raises `attempt` by one, whatever the pause was for. Anything after that decision is void, such as a decision
+that was asked but not completed. The screenshots of voided decisions are deleted. A restarted
 player has lost its memory, so it must cope. A player may keep history on disk in its own folder, but it must not
 use anything from voided decisions (their screenshots, facts or its own replies to them): on an attempt above 1,
 delete or ignore every record of decisions above `last_retained_decision` from earlier attempts.

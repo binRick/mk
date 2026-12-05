@@ -156,9 +156,9 @@ mkdir -p ~/mk-operator/review/claude ~/mk-operator/review/chatgpt
 sudo -u mkclaude -H tar -C /Users/mkclaude/workspace -cf - players/claude | tar -C ~/mk-operator/review/claude -xf -
 sudo -u mkchatgpt -H tar -C /Users/mkchatgpt/workspace -cf - players/chatgpt | tar -C ~/mk-operator/review/chatgpt -xf -
 codex exec -m gpt-6.2-astra -c model_reasoning_effort="high" -s read-only -C ~/mk-operator/review/claude \
-  "Check players/claude against section 7 of ~/repos/mk/rules/RULES.md. In particular, check that during a game it reads no file but the screenshot path it is given: never a game folder's records.jsonl, its logs/ folder or any other tape file of a game being played, and that it uses nothing from decisions voided by a rollback. List every breach with file and line, or say there is none."
+  "Check players/claude against section 7 of ~/repos/mk/rules/RULES.md. In particular, check that during a game it reads no file but the screenshot path it is given: never a game folder's records.jsonl, its logs/ folder or any other tape file of a game being played, and that it uses nothing from voided decisions (section 6). List every breach with file and line, or say there is none."
 claude -p --model claude-opus-5-5 --tools "Read,Grep,Glob" --add-dir ~/mk-operator/review/chatgpt -- \
-  "Check ~/mk-operator/review/chatgpt/players/chatgpt against section 7 of ~/repos/mk/rules/RULES.md. In particular, check that during a game it reads no file but the screenshot path it is given: never a game folder's records.jsonl, its logs/ folder or any other tape file of a game being played, and that it uses nothing from decisions voided by a rollback. List every breach with file and line, or say there is none."
+  "Check ~/mk-operator/review/chatgpt/players/chatgpt against section 7 of ~/repos/mk/rules/RULES.md. In particular, check that during a game it reads no file but the screenshot path it is given: never a game folder's records.jsonl, its logs/ folder or any other tape file of a game being played, and that it uses nothing from voided decisions (section 6). List every breach with file and line, or say there is none."
 ```
 
 Fix any breach in the owning side's workspace, then repeat this step. Keep the reviewed copies: step 7 compares the

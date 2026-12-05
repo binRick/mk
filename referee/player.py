@@ -203,6 +203,16 @@ class PlayerProcess:
     def alive(self) -> bool:
         return self._proc is not None and self.exit_reason is None
 
+    async def down_reason(self) -> str:
+        """Why a down player is down. It is down already; this only gives a closing process a moment
+        (REASON_SETTLE_S) to exit, so the reason names its exit code rather than its closed stdout."""
+        if self._proc is not None and self._proc.returncode is None and self._exit_reason in (None, "stdout_closed"):
+            try:
+                await asyncio.wait_for(self._exited(), REASON_SETTLE_S)
+            except TimeoutError:
+                pass
+        return self.exit_reason or "exit"
+
     @property
     def exit_reason(self) -> str | None:
         """Why the player is down ("exit:N", "stdout_closed", "stdin_closed"), or None while it runs."""
@@ -275,12 +285,7 @@ class PlayerProcess:
             self._current = self._pending = None
         if got is _EXITED:
             seconds = time.monotonic() - dispatched
-            if self._proc.returncode is None:  # down already; a moment for the exit code to name the reason
-                try:
-                    await asyncio.wait_for(self._exited(), REASON_SETTLE_S)
-                except TimeoutError:
-                    pass
-            return self._answer("down", None, None, self.exit_reason or "exit", seconds, dispatched, None)
+            return self._answer("down", None, None, await self.down_reason(), seconds, dispatched, None)
         if got is None:
             return self._answer("late", None, None, None, timeout_s, dispatched, None)
         text, parsed, problem, received = got

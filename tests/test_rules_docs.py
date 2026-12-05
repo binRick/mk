@@ -137,3 +137,19 @@ def test_briefs_identical_except_own_names():
     assert all(t in template for t in tokens)
     for side in values:
         assert "{" not in render_brief(side)
+
+
+
+def test_rules_publish_the_sign_off_round():
+    flat = " ".join(RULES.split())
+    for s in [
+        "Nothing is rolled back over a player's failures", "the 10th decision is completed",
+        "its run starts again from 0 after its pause", "Each resume raises `attempt` by one",
+        "never signal down, exit or close its output on purpose", "only when the CLI has actually reported",
+        "30000 frames", "referee crash",
+        "timed by its line feed", "`NaN`, `Infinity` and `-Infinity` are not JSON", "always judged",
+        "cannot write a `decide` message", "down at once",
+        "`set` is 3", "`game` is N for `decider-N`", "wherever it stands",
+    ]:
+        assert s in flat, s
+    assert "rolls back to the last decision before the run of failures" not in flat
