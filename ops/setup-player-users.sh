@@ -94,7 +94,9 @@ echo "== 5. logins"
 echo "Claude: in ANOTHER terminal, as yourself, run:  claude setup-token"
 echo "then paste the token here (hidden) and press Enter:"
 read -rs TOKEN; echo
-[ -n "$TOKEN" ] || { echo "no token" >&2; exit 1; }
+# keep only the token itself: stray keystrokes (an arrow key, a newline) would break it silently
+TOKEN="$(printf '%s' "$TOKEN" | grep -oE 'sk-ant-oat01-[A-Za-z0-9_-]+' | head -1 || true)"
+[ -n "$TOKEN" ] || { echo "no token found in what was pasted" >&2; exit 1; }
 printf 'export CLAUDE_CODE_OAUTH_TOKEN=%q\n' "$TOKEN" >> /Users/mkclaude/.mk-env
 unset TOKEN
 echo "ChatGPT: a Codex login for mkchatgpt starts now; open the URL it prints and sign in."
