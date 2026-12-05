@@ -71,6 +71,7 @@ pauses (section 6), the referee sends `bye` without `game_over` and stops both p
 new player processes.
 
 In the finals, each player runs as its own local user account. The screenshot folder can be read but not written.
+Before the finals start or resume, the referee checks that both players' users can read it.
 
 ### The wire
 

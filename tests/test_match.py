@@ -1,8 +1,10 @@
 import asyncio
 import dataclasses
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -15,11 +17,20 @@ from referee.match import (EntrantError, MatchFormatError, MatchState, finals_st
 from referee.menus import start_state_path
 
 
+SHOTS = Path(tempfile.mkdtemp(prefix="mk-shots-"))  # a shared screenshot root, outside the home folder
+
+
+@pytest.fixture(autouse=True)
+def players_can_read_shots(monkeypatch):
+    """No mkclaude/mkchatgpt users here: the player users' read check passes, unless a test says otherwise."""
+    monkeypatch.setattr(match_mod, "_user_can_read", lambda user, root: True)
+
+
 def finals_cfg():
     """mk.toml with the approved entrants in this repo's players/ folders (the real one names the player users')."""
     cfg = load_config()
     players = {k: dataclasses.replace(p, dir=cfg.root / "players" / k, run_as=f"mk{k}") for k, p in cfg.players.items()}
-    return dataclasses.replace(cfg, players=players)
+    return dataclasses.replace(cfg, players=players, shots_root=SHOTS)
 
 
 def finals() -> MatchState:
@@ -369,3 +380,67 @@ def test_practice_cli_pauses_with_exit_2(tmp_path):
     p = subprocess.run([sys.executable, "-m", "referee", "practice", "--p1", "dummy:idle", "--p2", "dummy:down",
                         "--out", str(tmp_path / "m")], cwd=load_config().root, capture_output=True, text=True)
     assert p.returncode == 2 and "resume with:" in p.stdout and "P2" in p.stdout
+
+
+# --- the finals' screenshot root ---
+
+def _shots(root):
+    return dataclasses.replace(finals_cfg(), shots_root=root)
+
+
+def test_finals_need_a_shared_screenshot_root(tmp_path, monkeypatch):
+    from referee.match import ShotsRootError, verify_finals_shots_root
+
+    match_dir = tmp_path / "finals-1"
+    verify_finals_shots_root(_shots(SHOTS), match_dir)
+    with pytest.raises(ShotsRootError, match="empty"):
+        verify_finals_shots_root(_shots(None), match_dir)
+    with pytest.raises(ShotsRootError, match="not a folder"):
+        verify_finals_shots_root(_shots(tmp_path / "missing"), match_dir)
+    (match_dir / "shots").mkdir(parents=True)
+    with pytest.raises(ShotsRootError, match="inside the match folder"):
+        verify_finals_shots_root(_shots(match_dir / "shots"), match_dir)
+    home = Path(match_mod.pwd.getpwuid(os.getuid()).pw_dir)
+    with pytest.raises(ShotsRootError, match="inside the operator's home folder"):
+        verify_finals_shots_root(_shots(home), match_dir)
+    asked = []
+    monkeypatch.setattr(match_mod, "_user_can_read", lambda user, root: asked.append((user, root)) or user != "mkchatgpt")
+    with pytest.raises(ShotsRootError, match=r"mkchatgpt \(\[players.chatgpt\]\) cannot read"):
+        verify_finals_shots_root(_shots(SHOTS), match_dir)
+    assert asked == [("mkclaude", SHOTS.resolve()), ("mkchatgpt", SHOTS.resolve())]
+
+
+def test_finals_start_and_resume_refuse_a_bad_screenshot_root(tmp_path, monkeypatch):
+    from referee.match import ShotsRootError
+
+    cfg = _shots(None)
+    with pytest.raises(ShotsRootError):
+        asyncio.run(run_match(cfg, tmp_path, finals(), emu=object()))
+    finals().save(tmp_path)
+    with pytest.raises(ShotsRootError):
+        asyncio.run(resume_match(cfg, tmp_path, emu=object()))
+
+
+def test_practice_keeps_screenshots_beside_the_tapes(tmp_path, monkeypatch):
+    played = []
+
+    async def fake(emu, spec, cfg, game_dir, screen=None, resume=False):
+        played.append(spec.game_id)
+        return GameResult(spec.game_id, "complete", "P1", [], 1, None, None)
+
+    monkeypatch.setattr(match_mod, "run_game", fake)
+    cfg = dataclasses.replace(load_config(), shots_root=None)
+    asyncio.run(run_match(cfg, tmp_path, practice_state(cfg, "dummy:idle", "dummy:idle", 1, "scorpion", "subzero"),
+                          emu=object()))
+    assert played == ["practice-1"]
+
+
+def test_match_cli_refuses_an_empty_screenshot_root(tmp_path):
+    cfg = load_config()
+    if match_mod._operator() in (cfg.players["claude"].run_as, cfg.players["chatgpt"].run_as):
+        pytest.skip("run by a player user")
+    p = subprocess.run([sys.executable, "-m", "referee", "match", "--claude", str(cfg.players["claude"].dir),
+                        "--chatgpt", str(cfg.players["chatgpt"].dir), "--out", str(tmp_path / "m")],
+                       cwd=cfg.root, capture_output=True, text=True, env={**os.environ, "MK_SHOTS_ROOT": ""})
+    assert p.returncode == 1 and "refused" in p.stderr and "screenshot root" in p.stderr
+    assert not (tmp_path / "m").exists()

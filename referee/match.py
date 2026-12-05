@@ -5,6 +5,7 @@ import json
 import os
 import pwd
 import secrets
+import subprocess
 import time
 from pathlib import Path
 
@@ -30,6 +31,43 @@ class EntrantError(ValueError):
 
 class MatchFormatError(ValueError):
     """A match.json this referee cannot continue."""
+
+
+class ShotsRootError(ValueError):
+    """The finals' screenshot root is not a shared folder both players can read."""
+
+
+def _user_can_read(user: str, root: Path) -> bool:
+    """Whether a run_as player's user can list and read the shots root (sudo -n -u <user> /bin/test -r -x)."""
+    try:
+        p = subprocess.run(["sudo", "-n", "-u", user, "/bin/test", "-r", str(root), "-a", "-x", str(root)],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return p.returncode == 0
+
+
+def verify_finals_shots_root(cfg: Config, match_dir: Path) -> None:
+    """The finals (start and every resume) put the players' screenshots under a shared root ([dirs] shots, or
+    MK_SHOTS_ROOT): set, an existing folder, outside the operator's home and the match folder (both private), and
+    readable by each run_as player's user. Practice is not checked."""
+    root = cfg.shots_root
+    if root is None:
+        raise ShotsRootError("the finals need a shared screenshot root ([dirs] shots in mk.toml, or MK_SHOTS_ROOT); "
+                             "it is empty, which would put the players' screenshots beside the tapes, in the "
+                             "operator-only match folder")
+    root = Path(root).resolve()
+    if not root.is_dir():
+        raise ShotsRootError(f"the screenshot root {root} is not a folder (rules/RUNBOOK.md step 2 creates it)")
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+    for private, what in ((home, "the operator's home folder"), (Path(match_dir).resolve(), "the match folder")):
+        if root == private or root.is_relative_to(private):
+            raise ShotsRootError(f"the screenshot root {root} is inside {what} ({private}), which the players "
+                                 f"cannot read; use a shared folder such as /Users/Shared/mk-shots")
+    for key in ENTRANTS:
+        info = cfg.players.get(key)
+        if info is not None and info.run_as and not _user_can_read(info.run_as, root):
+            raise ShotsRootError(f"{info.run_as} ([players.{key}]) cannot read the screenshot root {root}")
 
 
 def verify_finals_entrants(cfg: Config, claude_spec: str, chatgpt_spec: str) -> None:
@@ -260,6 +298,7 @@ async def run_match(cfg: Config, match_dir: Path, state: MatchState, screen: Scr
     match_dir = Path(match_dir)
     if state.kind == "finals":  # again on every resume: the folders in match.json must still be the approved ones
         verify_finals_entrants(cfg, state.specs["claude"], state.specs["chatgpt"])
+        verify_finals_shots_root(cfg, match_dir)
     state.save(match_dir)
     os.chmod(match_dir, 0o700)  # the match folder holds the tapes: the operator's only
     own = emu is None

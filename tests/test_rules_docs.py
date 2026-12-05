@@ -242,3 +242,9 @@ def test_rules_publish_the_over_long_prefix():
     flat = " ".join(RULES.split())
     assert f"Only the first {OVERLONG_PREFIX_BYTES} bytes of a longer line are looked at" in flat
     assert f"past byte {OVERLONG_PREFIX_BYTES}, the line is broken" in flat
+
+
+def test_runbook_publishes_the_finals_screenshot_root_check():
+    runbook = " ".join((REPO / "rules" / "RUNBOOK.md").read_text().split())
+    assert '`MK_SHOTS_ROOT=""`' in runbook and "`sudo -n -u <user> /bin/test -r <root> -a -x <root>`" in runbook
+    assert "both players' users can read it" in " ".join(RULES.split())

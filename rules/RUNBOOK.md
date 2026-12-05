@@ -187,6 +187,10 @@ P1, and so Scorpion), prints it and records it in `match.json` (and in the decid
 in `match.json` are per entrant (`claude`, `chatgpt`). A `match.json` from a referee older than the seat swap
 is refused; start a new match folder.
 
+The finals (start and every resume) refuse a screenshot root that is empty (`MK_SHOTS_ROOT=""`), missing, or
+inside your home folder or the match folder, and check that each player user can read it
+(`sudo -n -u <user> /bin/test -r <root> -a -x <root>`). Practice runs are not checked.
+
 Before each game starts, and on every resume, the referee makes sure nothing from an earlier attempt still runs for
 either seat: for each run_as player it runs `sudo -n -u <user> /usr/bin/pkill -KILL -u <user>` and then checks
 with `pgrep -u <user>` (retrying briefly) that nothing is left; for a local player it kills the process group noted

@@ -114,7 +114,7 @@ def _stamp() -> str:
 def match_cli(kind: str, argv: list[str]) -> int:
     import argparse
 
-    from referee.match import finals_state, practice_state
+    from referee.match import finals_state, practice_state, verify_finals_shots_root
 
     ap = argparse.ArgumentParser(prog=f"python -m referee {kind}")
     if kind == "practice":
@@ -139,7 +139,9 @@ def match_cli(kind: str, argv: list[str]) -> int:
     try:
         state = (practice_state(cfg, a.p1, a.p2, a.games, a.p1_char, a.p2_char) if kind == "practice"
                  else finals_state(cfg, a.claude, a.chatgpt))
-    except ValueError as e:  # wrong finals entrants, or a practice pairing with no start state
+        if kind != "practice":
+            verify_finals_shots_root(cfg, out)
+    except ValueError as e:  # wrong finals entrants or screenshot root, or a practice pairing with no start state
         print(f"refused: {e}", file=sys.stderr)
         return 1
     from referee.match import run_match
@@ -157,14 +159,16 @@ def resume_cli(argv: list[str]) -> int:
     ap.add_argument("--screen", action="store_true")
     ap.add_argument("--port", type=int, help="screen port (default: mk.toml's; 0: a free one)")
     a = ap.parse_args(argv)
-    from referee.match import EntrantError, MatchFormatError, MatchState, verify_finals_entrants
+    from referee.match import (EntrantError, MatchFormatError, MatchState, ShotsRootError, verify_finals_entrants,
+                               verify_finals_shots_root)
 
     cfg, match_dir = load_config(), a.match_dir.expanduser().resolve()
     try:
         state = MatchState.load(cfg, match_dir)
         if state.kind == "finals":
             verify_finals_entrants(cfg, state.specs["claude"], state.specs["chatgpt"])
-    except (EntrantError, MatchFormatError) as e:
+            verify_finals_shots_root(cfg, match_dir)
+    except (EntrantError, MatchFormatError, ShotsRootError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 1
     return _run(resume_match, cfg, match_dir, _screen(a.screen, a.port, fallback=state.kind == "practice"))
