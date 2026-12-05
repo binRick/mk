@@ -1,5 +1,5 @@
 """Game button names, their joypad masks, and reply validation."""
-import re
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -26,11 +26,42 @@ def to_mask(buttons: Iterable[str]) -> int:
     return mask
 
 
-_SENTENCE_BREAK = re.compile(r'[.!?]["”’)\]]*\s+\S')
+# The characters str.splitlines() breaks on: LF, VT, FF, CR, FS, GS, RS, NEL, LS, PS.
+LINE_BREAKS = frozenset(map(chr, (0x0A, 0x0B, 0x0C, 0x0D, 0x1C, 0x1D, 0x1E, 0x85, 0x2028, 0x2029)))
+# Characters that end a sentence: full stop, exclamation mark, question mark, ellipsis (U+2026), interrobang
+# (U+203D), ideographic full stop (U+3002), full-width ! and ? (U+FF01, U+FF1F), half-width full stop (U+FF61).
+SENTENCE_ENDS = frozenset(".!?") | frozenset(map(chr, (0x2026, 0x203D, 0x3002, 0xFF01, 0xFF1F, 0xFF61)))
+
+
+def _closes(c: str) -> bool:
+    """A closing quote or bracket: ASCII ' and ", or any Unicode closing bracket (Pe) or quotation mark (Pi, Pf)."""
+    return c in "'\"" or unicodedata.category(c) in ("Pe", "Pi", "Pf")
+
+
+def has_line_break(s: str) -> bool:
+    return any(c in LINE_BREAKS for c in s)
 
 
 def is_one_sentence(s: str) -> bool:
-    return "\n" not in s and not _SENTENCE_BREAK.search(s)
+    """No line break, and no sentence end (optionally followed by closing quotes or brackets) that is followed by
+    white space and then more text."""
+    if has_line_break(s):
+        return False
+    i, n = 0, len(s)
+    while i < n:
+        if s[i] in SENTENCE_ENDS:
+            j = i + 1
+            while j < n and _closes(s[j]):
+                j += 1
+            k = j
+            while k < n and s[k].isspace():
+                k += 1
+            if j < k < n:
+                return False
+            i = j
+        else:
+            i += 1
+    return True
 
 
 @dataclass(frozen=True)
@@ -62,11 +93,17 @@ def validate_reply(raw: Any, expected_decision: int, n_frames: int = 12, say_max
         if {"left", "right"} <= held or {"up", "down"} <= held:
             return None, "frames:opposite"
         parsed.append(held)
-    say = say.strip()
-    if not say:
+    # say is checked exactly as sent; trimming is only used to test that it is not blank.
+    if not say.strip():
         return None, "say:empty"
     if len(say) > say_max:
         return None, "say:too_long"
+    try:
+        say.encode("utf-8")
+    except UnicodeEncodeError:  # a lone surrogate written as a JSON escape
+        return None, "say:utf8"
+    if has_line_break(say):
+        return None, "say:line_break"
     if not is_one_sentence(say):
         return None, "say:multi_sentence"
     return Reply(decision, tuple(parsed), say), None

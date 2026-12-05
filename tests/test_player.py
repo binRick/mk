@@ -1,5 +1,8 @@
+import asyncio
+import dataclasses
 import json
 import os
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -7,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from referee import protocol
-from referee.player import Answer, PlayerDown, PlayerProcess, player_command
+from referee.player import (DISCARDED_MAX, MAX_LINE_BYTES, Answer, PlayerDown, PlayerProcess, player_command,
+                            player_run_as, run_as_cleanup)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -175,6 +179,129 @@ async def test_early_exit_raises_on_start(tmp_path):
     p = PlayerProcess("x", "P1", [sys.executable, "-c", "import sys; sys.exit(3)"], tmp_path, tmp_path / "l")
     with pytest.raises(PlayerDown, match="3"):
         await p.start({})
+
+
+# --- reply matching (audit finding 5) ---
+
+async def test_reply_to_an_expired_decision_is_discarded_and_the_wait_goes_on(start):
+    p = await start(py(
+        "print(json.dumps({'decision': n - 1, 'error': 'usage_limit'}))\n"
+        "    print(json.dumps({'decision': n, 'frames': [['BL']] * 12, 'say': 'New.'}))"
+    ))
+    a = await p.ask(decide(5), 20)
+    assert a.status == "ok" and a.reply.say == "New." and len(a.discarded) == 1
+
+
+@pytest.mark.parametrize("first, reason", [
+    ("{'decision': n + 1, 'frames': [[]] * 12, 'say': 'Ahead.'}", "decision:mismatch"),
+    ("{'frames': [[]] * 12, 'say': 'No number.'}", "shape"),
+    ("{'decision': True, 'frames': [[]] * 12, 'say': 'Bool.'}", "shape"),
+    ("{'decision': str(n), 'frames': [[]] * 12, 'say': 'String.'}", "shape"),
+    ("{'decision': float(n), 'frames': [[]] * 12, 'say': 'Float.'}", "shape"),
+    ("{'error': 'usage_limit'}", "shape"),
+    ("{'decision': True, 'error': 'usage_limit'}", "shape"),
+    ("{'decision': n + 1, 'error': 'usage_limit'}", "decision:mismatch"),
+])
+async def test_any_other_decision_mismatch_is_broken_at_once(start, first, reason):
+    """Not an earlier decision: the line answers the pending decision and is broken. A valid reply sent after it
+    does not replace it, and the down form needs the current integer decision too."""
+    p = await start(py(
+        f"if n == 5: print(json.dumps({first})); sys.stdout.flush(); import time; time.sleep(0.5)\n"
+        "    print(json.dumps({'decision': n, 'frames': [[]] * 12, 'say': 'Second try.' if n == 5 else 'Fine.'}))"
+    ))
+    t0 = time.monotonic()
+    a = await p.ask(decide(5), 20)
+    assert a.status == "broken" and a.error == reason and time.monotonic() - t0 < 0.45
+    await asyncio.sleep(0.8)
+    b = await p.ask(decide(6), 20)
+    assert b.status == "ok" and [json.loads(d)["say"] for d in b.discarded] == ["Second try."]
+
+
+# --- the wire (audit finding 6) ---
+
+async def test_invalid_utf8_is_broken(start):
+    p = await start(py("sys.stdout.flush(); sys.stdout.buffer.write(b'\\xff' + json.dumps({'decision': n, 'frames': [[]] * 12, 'say': 'x.'}).encode() + b'\\n')"))
+    a = await p.ask(decide(1), 20)
+    assert a.status == "broken" and a.error == "utf8"
+
+
+async def test_blank_line_is_broken(start):
+    p = await start(py("print()"))
+    a = await p.ask(decide(1), 20)
+    assert a.status == "broken" and a.error == "json"
+
+
+async def test_overlong_line_is_broken_and_the_next_decision_is_fine(start):
+    p = await start(py(f"if n == 1: print('a' * {MAX_LINE_BYTES + 1})\n"
+                       "    print(json.dumps({'decision': n, 'frames': [[]] * 12, 'say': 'x.'}))"))
+    a = await p.ask(decide(1), 20)
+    assert a.status == "broken" and a.error == "line_too_long"
+    b = await p.ask(decide(2), 20)
+    assert b.status == "ok" and len(a.discarded + b.discarded) == 1  # decision 1's reply after the long line
+
+
+async def test_a_line_of_exactly_the_limit_is_read(start):
+    pad = MAX_LINE_BYTES - len(json.dumps({"decision": 1, "frames": [[]] * 12, "say": "x.", "pad": ""}))
+    p = await start(py(f"print(json.dumps({{'decision': n, 'frames': [[]] * 12, 'say': 'x.', 'pad': ' ' * {pad}}}))"))
+    a = await p.ask(decide(1), 20)
+    assert a.status == "ok" and len(a.raw.encode()) == MAX_LINE_BYTES
+
+
+async def test_say_is_checked_as_sent(start):
+    p = await start(py("print(json.dumps({'decision': n, 'frames': [[]] * 12, 'say': 'Block.\\r'}))"))
+    a = await p.ask(decide(1), 20)
+    assert a.status == "broken" and a.error == "say:line_break"
+
+
+# --- timing (audit finding 7) ---
+
+async def test_lateness_is_judged_from_receipt_time_not_loop_time(start):
+    """The event loop is blocked for 1.5 s right after dispatch (as if busy with the other side's output). The reply
+    arrived within 1 s, so it is on time."""
+    p = await start("dummy:idle")
+    task = asyncio.create_task(p.ask(decide(1), 1.0))
+    await asyncio.sleep(0.05)
+    time.sleep(1.5)
+    a = await task
+    assert a.status == "ok" and a.seconds < 1.0 and a.received - a.dispatched == a.seconds
+
+
+async def test_a_flooding_player_does_not_delay_the_other(start):
+    noisy, fast = await start("dummy:flood", "noisy"), await start("dummy:idle", "fast")
+    for d in range(1, 6):
+        a, b = await asyncio.gather(noisy.ask(decide(d), 20), fast.ask(decide(d), 20))
+        assert a.status == "ok" and len(a.discarded) <= DISCARDED_MAX
+        assert b.status == "ok" and b.seconds < 0.5, b.seconds
+
+
+# --- process loss (audit finding 8) ---
+
+async def test_stdout_closed_while_alive_is_down(start):
+    p = await start([sys.executable, "-c", "import os, sys, time; sys.stdin.readline(); os.close(1); time.sleep(30)"])
+    a = await p.ask(decide(1), 20)
+    assert a.status == "down" and a.error == "stdout_closed" and a.seconds < 3 and not p.alive
+
+
+async def test_stop_runs_the_cleanup_command(cfg, tmp_path):
+    p = PlayerProcess("x", "P1", *player_command("dummy:idle", cfg), tmp_path / "l",
+                      cleanup=["touch", str(tmp_path / "cleaned-{pgid}")])
+    await p.start(protocol.hello("x", "P1", "scorpion", cfg), grace_s=0.2)
+    await p.stop()
+    assert (tmp_path / f"cleaned-{p.pid}").exists()
+
+
+def test_run_as_wraps_the_player(cfg, tmp_path):
+    folder = tmp_path / "it's here"
+    players = {**cfg.players, "claude": dataclasses.replace(cfg.players["claude"], dir=folder, run_as="mkclaude")}
+    c = dataclasses.replace(cfg, players=players)
+    cmd, cwd = player_command(str(folder), c)
+    assert cmd == ["sudo", "-n", "-u", "mkclaude", "-H", "env", "-i", "HOME=/Users/mkclaude", "bash", "-c",
+                   f". ~/.mk-env && cd {shlex.quote(str(folder))} && exec ./run"]
+    assert cwd == c.root  # the operator can't enter the other user's folder
+    assert player_run_as(str(folder), c) == "mkclaude" and player_run_as("dummy:idle", c) is None
+    assert run_as_cleanup("mkclaude", 123) == ["sudo", "-n", "-u", "mkclaude", "/usr/bin/pkill", "-KILL", "-g", "123"]
+    other = dataclasses.replace(c, players={**players, "claude": dataclasses.replace(players["claude"], run_as=None)})
+    assert player_command(str(folder), other) == (["./run"], folder)
 
 
 def test_player_command(cfg):

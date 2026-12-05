@@ -10,6 +10,7 @@ class PlayerInfo:
     model: str
     effort: str
     dir: Path
+    run_as: str | None = None  # a local user the player runs as (runbook option B), or None for the operator
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,12 @@ class Config:
     screen_port: int
     video_width: int
     video_height: int
+    start_states_dir: Path | None = None  # official start states, read only; None: states_dir
+    shots_root: Path | None = None  # players' screenshot folders: <root>/<match>/<game>/; None: beside the tape
+
+    @property
+    def start_states(self) -> Path:
+        return self.start_states_dir or self.states_dir
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -43,9 +50,10 @@ def load_config(path: Path | None = None) -> Config:
         return (root / Path(p).expanduser()).resolve()
 
     players = {
-        k: PlayerInfo(v["ai"], v["model"], v["effort"], rel(v["dir"]))
+        k: PlayerInfo(v["ai"], v["model"], v["effort"], rel(v["dir"]), v.get("run_as") or None)
         for k, v in d["players"].items()
     }
+    dirs = d["dirs"]
     return Config(
         root=root,
         rom_path=rel(d["rom"]["path"]),
@@ -64,4 +72,6 @@ def load_config(path: Path | None = None) -> Config:
         screen_port=d["screen"]["port"],
         video_width=d["video"]["width"],
         video_height=d["video"]["height"],
+        start_states_dir=rel(dirs["start_states"]) if dirs.get("start_states") else None,
+        shots_root=rel(dirs["shots"]) if dirs.get("shots") else None,
     )

@@ -76,6 +76,11 @@ def main(argv: list[str] | None = None) -> None:
             send("{this is not json")
         elif args.kind == "crash" and n == args.at:
             sys.exit(3)
+        elif args.kind == "flood":  # thousands of replies to an expired decision and 1 MB of stderr, then a reply
+            sys.stdout.write((json.dumps({"decision": n - 1, "say": "x" * 200}) + "\n") * 5000)
+            sys.stderr.write(("y" * 1023 + "\n") * 1024)
+            sys.stderr.flush()
+            send(idle(n, frames))
         elif args.kind == "noisy":
             send("NOISY DUMMY v1 -- not a reply")
             sys.stderr.write(("x" * 1023 + "\n") * 1024)

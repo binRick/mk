@@ -39,7 +39,26 @@ def test_broken(raw, reason):
 
 @pytest.mark.parametrize("s,ok", [
     ("One sentence.", True), ("No full stop", True), ("Wait... what", False), ("He said \"go.\" Then left", False),
-    ("Line\nbreak", False), ("Version 1.5 is fine", True),
+    ("Line\nbreak", False), ("Version 1.5 is fine", True), ("Trailing spaces.  ", True),
+    ("He said 'go.' Then left", False), ("(Go!) Then left", False), ("[Go?] Then left", False),
+    ("{Go.} Then left", False), ("«Go.» Then left", False), ("„Go.“ Then left", False), ("‘Go.’ Then left", False),
+    ("Wait… then go", False), ("行く。 次", False), ("「行く。」 次", False), ("Go!) ) Then", False),
+    ("Go.\tThen", False), ("Go." + chr(0xA0) + "Then", False),
 ])
 def test_is_one_sentence(s, ok):
     assert is_one_sentence(s) is ok
+
+
+@pytest.mark.parametrize("say, reason", [
+    ("Block.\r", "say:line_break"), ("Block.\n", "say:line_break"), ("Block\r\nnow.", "say:line_break"),
+    ("Block" + chr(0x2028) + "now.", "say:line_break"), ("Block" + chr(0x85), "say:line_break"),
+    ("a" * 199 + "  ", "say:too_long"), (" " * 201, "say:empty"), (" \t ", "say:empty"),
+    ("Bad " + chr(0xD800), "say:utf8"),
+])
+def test_say_is_checked_exactly_as_sent(say, reason):
+    assert validate_reply({"decision": 6, "frames": [[]] * 12, "say": say}, 6) == (None, reason)
+
+
+def test_say_is_kept_as_sent():
+    r, e = validate_reply({"decision": 6, "frames": [[]] * 12, "say": "  Spaces kept.  "}, 6)
+    assert e is None and r.say == "  Spaces kept.  "

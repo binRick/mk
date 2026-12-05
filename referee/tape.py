@@ -129,8 +129,8 @@ class TapeReader:
 # The referee's own reasons for a failed answer. Any other reason quotes the player (an "error:<value>" reply, an
 # unknown button name) and is blanked in training copies.
 _FIXED_REASONS = frozenset({
-    "json", "shape", "decision:mismatch", "frames:count", "frames:opposite", "say:empty", "say:too_long",
-    "say:multi_sentence", "late", "usage_limit", "auth", "unavailable", "not_running", "exit", "stdout_closed",
+    "json", "utf8", "line_too_long", "shape", "decision:mismatch", "frames:count", "frames:opposite", "say:empty",
+    "say:too_long", "say:utf8", "say:line_break", "say:multi_sentence", "late", "usage_limit", "auth", "unavailable", "not_running", "exit", "stdout_closed",
 })
 _FIXED_REASON = re.compile(r"(exit:-?\d+|start:[A-Za-z]+)")
 # What a training copy keeps of a game folder. Everything else (logs/ with both players' stderr, stray files) stays out.

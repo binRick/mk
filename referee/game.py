@@ -87,8 +87,11 @@ class _Rounds:
 
 
 def _answer_record(a: Answer) -> dict:
+    """seconds is from dispatch to the complete reply line, both on the monotonic clock (t_dispatch, t_receipt)."""
     return {"status": a.status, "seconds": round(a.seconds, 3), "raw": a.raw,
-            "say": a.reply.say if a.reply else None, "reason": a.error, "discarded": a.discarded}
+            "say": a.reply.say if a.reply else None, "reason": a.error, "discarded": a.discarded,
+            "t_dispatch": None if a.dispatched is None else round(a.dispatched, 4),
+            "t_receipt": None if a.received is None else round(a.received, 4)}
 
 
 def _applied(a: Answer, n_frames: int) -> list[list[str]]:
