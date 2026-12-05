@@ -106,7 +106,10 @@ class Core:
         if lib.retro_api_version() != 1:
             raise LibretroError("core is not libretro API version 1")
 
-        system_dir.mkdir(parents=True, exist_ok=True)
+        try:  # the core only reads it (it has never written a file there); a read-only core folder is fine
+            system_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
         self._system_dir = C.c_char_p(str(system_dir).encode())  # kept alive: the core holds the pointer
         self._pixel_format = "0RGB1555"
         self._frame: RawFrame | None = None

@@ -96,3 +96,34 @@ def test_power_on_replays_the_boot(emu):
     emu.power_on()
     b = [emu.step((), ()) for _ in range(300)]
     assert a == b and len(set(a)) > 1
+
+
+@pytest.mark.parametrize("with_system", [True, False])
+def test_emulator_starts_from_a_read_only_core_folder(cfg, tmp_path, with_system):
+    """Players share one root-owned, read-only copy of the core (ops/setup-player-users.sh), with or without its
+    system/ folder: the emulator must start and run without writing there."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    ro = tmp_path / "assets"
+    ro.mkdir()
+    shutil.copy2(cfg.core_path, ro / cfg.core_path.name)
+    if with_system:
+        (ro / "system").mkdir(mode=0o555)
+    os.chmod(ro, 0o555)
+    try:
+        code = (
+            "import dataclasses, sys; from pathlib import Path\n"
+            "from referee.config import load_config; from referee.emulator import Emulator\n"
+            "cfg = dataclasses.replace(load_config(), core_path=Path(sys.argv[1]))\n"
+            "e = Emulator(cfg); [e.step((), ()) for _ in range(60)]; print('ran', e.frame_count)\n")
+        p = subprocess.run([sys.executable, "-c", code, str(ro / cfg.core_path.name)], cwd=cfg.root,
+                           capture_output=True, text=True, timeout=120)
+        assert p.returncode == 0 and "ran 60" in p.stdout, p.stdout + p.stderr
+        assert sorted(x.name for x in ro.iterdir()) == sorted([cfg.core_path.name] + (["system"] if with_system else []))
+        if with_system:
+            assert not list((ro / "system").iterdir())
+    finally:
+        os.chmod(ro, 0o755)

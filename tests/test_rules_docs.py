@@ -165,3 +165,32 @@ def test_rules_publish_the_second_sign_off_round():
         "never inspect the other player's processes",
     ]:
         assert s in flat, s
+
+
+def test_setup_rewrites_mk_env_but_keeps_the_claude_token(tmp_path):
+    import subprocess
+
+    script = (REPO / "ops" / "setup-player-users.sh").read_text()
+    func = script[script.index("# --- write_env"):script.index("# --- end write_env")]
+    env = tmp_path / ".mk-env"
+    token = "export CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abc_DEF-123"
+    env.write_text('export PATH="/old"\nexport STALE=1\n' + token + "\n")
+    run = f'SAFE_PATH=/safe/bin; {func}\nwrite_env "$1" "$2"'
+    for _ in range(2):  # and again: re-running keeps it
+        subprocess.run(["bash", "-c", run, "x", str(env), "/Users/mkclaude"], check=True)
+        lines = env.read_text().splitlines()
+        assert lines == ['export PATH="/safe/bin"', "export DISABLE_AUTOUPDATER=1",
+                         'export TMPDIR="/Users/mkclaude/tmp"', token]
+        assert env.stat().st_mode & 0o777 == 0o600
+    env.unlink()
+    subprocess.run(["bash", "-c", run, "x", str(env), "/Users/mkchatgpt"], check=True)
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env.read_text() and not list(tmp_path.glob(".mk-env.*"))
+
+
+def test_setup_script_makes_the_core_folder_private_temp_and_skips_working_logins():
+    script = (REPO / "ops" / "setup-player-users.sh").read_text()
+    assert '"$ASSETS/system"' in script and 'chmod 700 "/Users/$U/tmp"' in script
+    assert 'as mkclaude "claude auth status"' in script and 'as mkchatgpt "$CODEX login status"' in script
+    assert script.index("claude auth status") < script.index("read -rs TOKEN")
+    assert ">> /Users/mkclaude/.mk-env" not in script  # never appends a second token
+    assert "practice --p1 dummy:random:1" in script
