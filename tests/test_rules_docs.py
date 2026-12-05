@@ -161,5 +161,7 @@ def test_rules_publish_the_second_sign_off_round():
         "until both sides have answered (or run out of time)", "answers and then exits while the other side",
         "The frame that reaches 30000 is the last one run", "If the game ended on or before that frame, it is scored",
         "a JSON integer of at most 18 digits", "no fraction, exponent or leading zero",
+        "Never read files owned by the other player's user wherever they are",
+        "never inspect the other player's processes",
     ]:
         assert s in flat, s

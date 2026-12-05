@@ -268,7 +268,9 @@ tips are banned. Fixed text is fine, whatever it says.
 - **Buttons come from the model.** Player code may convert the model's answer into the reply format, but may not
   add, drop, pad, reorder or fix buttons. If the model's answer is unusable, send it as it is and let the referee
   count it as broken.
-- **Isolation.** Never read the other player's folder, memory or tapes with sentences in them. Only talk to the
+- **Isolation.** Never read the other player's folder, memory or tapes with sentences in them. Never read files
+  owned by the other player's user wherever they are (including `/tmp` and `/Users/Shared`, apart from the shared
+  screenshot folders), and never inspect the other player's processes (`ps`, `lsof`, `/proc` and the like). Only talk to the
   referee through the protocol. During a game, the only file the referee gives you is the screenshot. Never read
   the tape folder of a game being played or of any game the other player played: not its `records.jsonl` (both
   players' replies and sentences), not its `logs/` (both players' stderr) and not its other files. The one
