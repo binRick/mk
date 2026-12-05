@@ -26,10 +26,10 @@ def random_reply(n: int, frames: int, rng: random.Random) -> dict:
     return {"decision": n, "frames": out, "say": "Random buttons."}
 
 
-def tape_buttons(game_dir: Path, side: str) -> list[list[list[str]]]:
-    """The 12-frame button blocks a side applied, in decision order."""
-    return [r["applied"][side] for r in TapeReader(game_dir).effective_records()
-            if r["type"] == "decision" and "frame_hashes" in r]
+def tape_buttons(game_dir: Path, side: str) -> dict[int, list[list[str]]]:
+    """The button blocks a side applied, by decision number."""
+    return {r["decision"]: r["applied"][side] for r in TapeReader(game_dir).effective_records()
+            if r["type"] == "decision" and "frame_hashes" in r}
 
 
 def send(obj) -> None:
@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> None:
     rng = random.Random(args.seed)
     frames = 12
     broken_left = args.n
-    replay = iter(tape_buttons(Path(args.tape), args.side)) if args.kind == "tape" else iter(())
+    replay = tape_buttons(Path(args.tape), args.side) if args.kind == "tape" else {}
     for line in sys.stdin:
         msg = json.loads(line)
         kind = msg.get("type")
@@ -67,7 +67,9 @@ def main(argv: list[str] | None = None) -> None:
         if args.kind == "random":
             send(random_reply(n, frames, rng))
         elif args.kind == "tape":
-            send({"decision": n, "frames": next(replay, [[] for _ in range(frames)]), "say": "Replaying tape."})
+            block = replay.get(n, [])  # by the decision asked for, so a resumed game picks up where it left off
+            block = [list(f) for f in block] + [[] for _ in range(frames - len(block))]  # a cut last block, padded
+            send({"decision": n, "frames": block, "say": "Replaying tape."})
         elif args.kind == "slow":
             time.sleep(args.seconds)
             send(idle(n, frames))
