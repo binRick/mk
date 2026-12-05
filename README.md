@@ -34,7 +34,7 @@ All commands run from the repo root as `uv run python -m ...`.
 
 ## Where things go
 
-- Tapes: `tapes/` (or `--out`), one folder per game, for example `practice-1`. Each holds `meta.json`, `records.jsonl`, `result.json`, the start state and frames.
+- Tapes: `tapes/` (or `--out`), one folder per game, for example `practice-1`. Each holds `meta.json`, `records.jsonl`, `result.json`, the start state and frames; the screenshots sent to the players go to a sibling `<game>.shots/` folder, outside the tape.
 - Renders: `renders/`.
 - Saved states: `states/`. All of these, plus `cores/`, are git-ignored.
 
