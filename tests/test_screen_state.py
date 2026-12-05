@@ -2,7 +2,7 @@ import json
 
 from referee.buttons import Reply
 from referee.player import Answer
-from referee.screen_state import ScreenModel, SeatInfo
+from referee.screen_state import ScreenModel, SeatInfo, tape_real_time_ms
 
 PNG = b"\x89PNG fake"
 
@@ -104,9 +104,37 @@ def test_frames_holding_and_times():
     assert m.state()["tape"]["frame_index"] is None and m.state()["panels"]["left"]["holding"] == []
 
 
-def test_started_wall_ms_override_and_pure_json():
-    m = model(started_wall_ms=0)
-    m.asked(1, 4000)
+def test_real_time_seed_and_pure_json():
+    m = model(real_time_ms=4000)
+    m.asked(1, 90000)  # the first question of a (resumed) stretch adds nothing
     assert m.state()["header"]["real_time_s"] == 4.0
+    m.asked(2, 91500)
+    assert m.state()["header"]["real_time_s"] == 5.5
     assert m.state()["header"]["score"] == [1, 0] and m.state()["panels"]["left"]["games_won"] == 1
     json.dumps(m.state())
+
+
+def test_real_time_leaves_out_the_pause():
+    """REAL TIME sums the gaps between questions; the gap across a pause and its resume is not counted."""
+    m = model()
+    for d, wall in [(1, 1000), (2, 3000), (3, 6000)]:
+        ask_answer(m, d, ok("A.", 1.0), ok("B.", 1.0), wall)
+    assert m.state()["header"]["real_time_s"] == 5.0
+    m.resumed()
+    m.asked(4, 3_600_000)  # an hour later
+    assert m.state()["header"]["real_time_s"] == 5.0
+    m.asked(5, 3_602_000)
+    assert m.state()["header"]["real_time_s"] == 7.0
+
+
+def test_tape_real_time_matches_the_model():
+    recs = [{"type": "decision", "wall_asked": 1000}, {"type": "skip"}, {"type": "decision", "wall_asked": 3000},
+            {"type": "resume", "wall": 50000}, {"type": "decision", "wall_asked": 60000},
+            {"type": "decision", "wall_asked": 64000}]
+    m = model()
+    for r in recs:
+        if r["type"] == "resume":
+            m.resumed()
+        elif r["type"] == "decision":
+            m.asked(1, r["wall_asked"])
+    assert tape_real_time_ms(recs) == m.real_ms == 6000 and tape_real_time_ms([]) == 0

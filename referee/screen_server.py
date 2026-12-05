@@ -171,8 +171,9 @@ def _seat_info(seat, side: str, players: dict[str, PlayerInfo]) -> SeatInfo:
 class Publisher:
     """A ScreenSink: feeds a ScreenModel and pushes what changes to the browsers. Every call returns at once.
 
-    game_started(spec) is an extra, optional hook (run_game calls it when the sink has it) that starts a fresh model
-    for the game, so the header, seats and stats are right for each game of a match.
+    game_started(spec, real_time_ms) is an extra, optional hook (run_game calls it when the sink has it) that starts a
+    fresh model for the game, so the header, seats and stats are right for each game of a match. real_time_ms is the
+    REAL TIME the game already had before a resume (0 for a new game).
     """
 
     def __init__(self, model: ScreenModel, server: ScreenServer, players: dict[str, PlayerInfo] | None = None,
@@ -180,7 +181,6 @@ class Publisher:
         self.model, self.server = model, server
         self.players, self.fps, self.mode = players or {}, fps, mode
         self._lock = threading.Lock()
-        self._match_start_ms: int | None = None
         server.set_snapshot(self._snapshot)
 
     def _snapshot(self) -> str:
@@ -191,18 +191,21 @@ class Publisher:
         if self.server.has_clients:
             self.server.broadcast("state", self._snapshot())
 
-    def game_started(self, spec) -> None:
+    def game_started(self, spec, real_time_ms: int = 0) -> None:
         with self._lock:
             self.model = ScreenModel(spec.header_label, spec.score, _seat_info(spec.p1, "P1", self.players),
                                      _seat_info(spec.p2, "P2", self.players), self.fps, self.mode,
-                                     started_wall_ms=self._match_start_ms)
+                                     real_time_ms=real_time_ms)
         self._push_state()
 
     def asked(self, decision: int, wall_ms: int) -> None:
         with self._lock:
             self.model.asked(decision, wall_ms)
-            self._match_start_ms = self.model.started_wall_ms  # real time runs across the games of a match
         self._push_state()
+
+    def resumed(self) -> None:
+        with self._lock:
+            self.model.resumed()
 
     def answered(self, decision: int, answers: dict[str, Answer]) -> None:
         with self._lock:

@@ -234,7 +234,7 @@ async def test_screen_sees_each_decision_in_order(emu, cfg, tmp_path):
 
 async def test_screen_with_game_started_hook_gets_the_spec_first(emu, cfg, tmp_path):
     class Hooked(RecordingScreen):
-        def game_started(self, sp):
+        def game_started(self, sp, real_time_ms=0):
             self.calls.append(("game_started", sp.game_id))
 
     screen = Hooked()

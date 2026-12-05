@@ -13,6 +13,7 @@ from referee.config import Config
 from referee.emulator import Emulator
 from referee.facts import ROUNDS_TO_WIN_GAME, Facts, Phase, accepts_input, read_facts
 from referee.player import Answer, PlayerDown, PlayerProcess, player_command
+from referee.screen_state import tape_real_time_ms
 from referee.tape import TapeReader, TapeWriter, shots_dir
 
 SIDES = ("P1", "P2")
@@ -129,12 +130,15 @@ class _Game:
         self.d = 0  # last completed decision
         self.first_frame = 0  # frame_count of the start state
         self.tape: TapeWriter | None = None
+        self.real_time_ms = 0  # REAL TIME this game had before a resume
         self.players: dict[str, PlayerProcess] = {}
 
     async def run(self, resume: bool) -> GameResult:
         self._open_tape(resume)
         if hasattr(self.screen, "game_started"):  # optional: lets a live screen follow the match from game to game
-            self._show("game_started", self.spec)
+            self._show("game_started", self.spec, self.real_time_ms)
+        if resume and hasattr(self.screen, "resumed"):  # the wait since the pause is not REAL TIME
+            self._show("resumed")
         n = self.cfg.frames_per_decision
         self.players = {
             side: PlayerProcess(seat.player, side, *self.commands[side], self.dir / "logs" / f"{side}.log",
@@ -163,7 +167,9 @@ class _Game:
             state = reader.state_at(self.d)
             if state is None:
                 raise FileNotFoundError(f"{self.dir}: no saved state for decision {self.d}")
-            for r in reader.effective_records():
+            records = reader.effective_records()
+            self.real_time_ms = tape_real_time_ms(records)
+            for r in records:
                 if r["type"] == "decision":
                     self.rounds.see(r["facts"]["p1"]["rounds_won"], r["facts"]["p2"]["rounds_won"])
             self.emu.load_state(reader.start_state())

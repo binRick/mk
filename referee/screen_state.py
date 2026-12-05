@@ -1,6 +1,9 @@
 """ScreenState v1: what the broadcast screen draws, as a pure function of the referee's events.
 
 No I/O and no clock reads: callers pass wall_ms, so a replay fed the same events gives the same states as the live run.
+
+REAL TIME is per game: the wall time between consecutive asked() events, summed, leaving out the gap across a pause
+and its resume (the first question after a resume adds nothing). Live and replay both use exactly this.
 """
 import base64
 import statistics
@@ -80,14 +83,28 @@ class _Side:
         }
 
 
+def tape_real_time_ms(records: list[dict]) -> int:
+    """REAL TIME, in ms, after the given effective tape records: what a ScreenModel fed them shows."""
+    total, last = 0, None
+    for r in records:
+        if r["type"] == "resume":
+            last = None
+        elif r["type"] == "decision":
+            if last is not None:
+                total += max(0, r["wall_asked"] - last)
+            last = r["wall_asked"]
+    return total
+
+
 class ScreenModel:
     """One game's worth of screen state. Implements the ScreenSink calls and nothing else."""
 
     def __init__(self, header_label: str, score: tuple[int, int], p1: SeatInfo, p2: SeatInfo, fps: float, mode: str,
-                 *, started_wall_ms: int | None = None, frames_per_decision: int = 12):
+                 *, real_time_ms: int = 0, frames_per_decision: int = 12):
+        """real_time_ms: REAL TIME already played in this game before now (non-zero when a paused game resumes)."""
         self.header_label, self.score, self.fps, self.mode = header_label, (score[0], score[1]), fps, mode
-        self.started_wall_ms = started_wall_ms  # default: the wall time of the first asked()
-        self.latest_wall_ms = started_wall_ms
+        self.real_ms = real_time_ms
+        self._last_asked_ms: int | None = None  # None: the next asked() starts a stretch of play
         self.n_frames = frames_per_decision
         self.sides = {"P1": _Side(p1), "P2": _Side(p2)}
         self.decision = 0
@@ -97,12 +114,16 @@ class ScreenModel:
         self.png: bytes | None = None
 
     def asked(self, decision: int, wall_ms: int) -> None:
-        if self.started_wall_ms is None:
-            self.started_wall_ms = wall_ms
-        self.latest_wall_ms = wall_ms
+        if self._last_asked_ms is not None:
+            self.real_ms += max(0, wall_ms - self._last_asked_ms)
+        self._last_asked_ms = wall_ms
         self.decision = decision
         for s in self.sides.values():
             s.asked(wall_ms)
+
+    def resumed(self) -> None:
+        """The game went on after a pause: the gap until the next asked() is not REAL TIME."""
+        self._last_asked_ms = None
 
     def answered(self, decision: int, answers: dict[str, Answer]) -> None:
         self.decision = decision
@@ -121,7 +142,7 @@ class ScreenModel:
 
     def state(self) -> dict:
         fight = 0.0 if self.first_n is None else (self.frame_n - self.first_n) / self.fps
-        real = 0.0 if self.started_wall_ms is None else (self.latest_wall_ms - self.started_wall_ms) / 1000
+        real = self.real_ms / 1000
         src = "" if self.png is None else "data:image/png;base64," + base64.b64encode(self.png).decode()
         return {
             "v": 1, "mode": self.mode,

@@ -77,3 +77,33 @@ def test_replay_states_carry_sentences(emu, cfg, recorded_game):
     assert s["mode"] == "replay" and s["tape"]["decisions_total"] > 0 and s["panels"]["left"]["current"]["say"]
     assert all(f.png and f.audio and len(f.audio) % 4 == 0 for f in frames)
     assert [f.n for f in frames] == list(range(frames[0].n, frames[0].n + len(frames)))
+
+
+def test_real_time_same_live_and_replay_across_a_pause(emu, cfg, tmp_path):
+    """A paused and resumed game: the live screen feed and the replay show the same REAL TIME at every decision."""
+    import time as _time
+
+    from referee.screen_server import Publisher, ScreenServer
+    from referee.screen_state import ScreenModel, SeatInfo
+
+    live: dict[int, float] = {}
+
+    class Recording(Publisher):
+        def asked(self, decision, wall_ms):
+            super().asked(decision, wall_ms)
+            live[decision] = self.model.state()["header"]["real_time_s"]  # a re-asked decision keeps its last value
+
+    seat = SeatInfo("", "", "", "P1", "")
+    pub = Recording(ScreenModel("", (0, 0), seat, seat, 60.0, "live"), ScreenServer("127.0.0.1", 0, tmp_path))
+    game_dir = tmp_path / "g"
+    try:
+        first = asyncio.run(run_game(emu, _spec(cfg, "dummy:crash:6"), cfg, game_dir, pub))
+        assert first.status == "paused"
+        _time.sleep(1.5)  # the pause: wall time that must not count
+        asyncio.run(run_game(emu, _spec(cfg, "dummy:crash:12"), cfg, game_dir, pub, resume=True))
+    finally:
+        pub.close()
+    replayed = {f.state["tape"]["decision"]: f.state["header"]["real_time_s"]
+                for f in rerun(game_dir, cfg, emu) if f.state["tape"]["frame_index"] == 0}
+    assert len(replayed) >= 10 and replayed == {d: live[d] for d in replayed}
+    assert replayed[max(replayed)] < 1.5 + replayed[5]  # the pause is not in it

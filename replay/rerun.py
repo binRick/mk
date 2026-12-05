@@ -51,16 +51,15 @@ def _model(reader: TapeReader, cfg: Config, records: list[dict]) -> ScreenModel:
         return SeatInfo(ai=s["player"], model=s.get("model") or "", effort=s.get("effort") or "", side=side,
                         character=s["character"])
 
-    first = next((r["wall_asked"] for r in records if r["type"] == "decision"), meta.get("started_wall"))
     return ScreenModel(meta["header_label"], tuple(meta["score"]), seat("P1"), seat("P2"), meta["fps"], "replay",
-                       started_wall_ms=first, frames_per_decision=meta["frames_per_decision"])
+                       frames_per_decision=meta["frames_per_decision"])
 
 
 def rerun(game_dir: Path, cfg: Config, emu: Emulator, with_states: bool = True) -> Iterator[ReplayFrame]:
     """Yield every frame of the game, in order. Raises ReplayMismatch at the first frame whose hash differs from the
     tape, or when the state after a decision differs from the saved one (states pruned from the tape are skipped)."""
     reader = TapeReader(game_dir)
-    records = [r for r in reader.effective_records() if r["type"] in ("skip", "decision")]
+    records = [r for r in reader.effective_records() if r["type"] in ("skip", "decision", "resume")]
     total = sum(r["type"] == "decision" for r in records)
     model = _model(reader, cfg, records)
     emu.load_state(reader.start_state())
@@ -80,6 +79,9 @@ def rerun(game_dir: Path, cfg: Config, emu: Emulator, with_states: bool = True) 
         return ReplayFrame(emu.frame_count, png, emu.take_audio(), state)
 
     for r in records:
+        if r["type"] == "resume":  # the wait across a pause is not REAL TIME, as on the live screen
+            model.resumed()
+            continue
         if r["type"] == "skip":
             for expected in r["frame_hashes"]:
                 yield frame(expected, emu.step((), ()), None, None)
