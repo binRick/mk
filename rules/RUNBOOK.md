@@ -25,12 +25,12 @@ codex exec -m gpt-6.2-astra -c model_reasoning_effort="high" -s read-only -C ~/r
   -o ~/repos/mk/.superpowers/audit-findings.md - < rules/BRIEF-audit.md
 ```
 
-Read the findings, fix every real problem, commit, then both sides sign off in writing in `rules/SIGNOFF.md`. The
-Codex side signs off from a second `codex exec` run that is given the fixed commit and asks whether it is fair. The
-Claude side signs off from a fresh session:
+Read the findings, fix every real problem, commit, then both sides sign off in writing in `rules/SIGNOFF.md`. Each
+side runs the same one-shot, read-only review of the fixed commit, and pastes its statement into the file:
 
 ```
-claude -p --model claude-opus-5-5 --tools "Read,Grep,Glob" "Review rules/RULES.md and referee/ against rules/SIGNOFF.md and write your sign-off statement."
+codex exec -m gpt-6.2-astra -c model_reasoning_effort="high" -s read-only -C ~/repos/mk -o ~/repos/mk/.superpowers/signoff-codex.md "Review rules/RULES.md and referee/ at the current commit. If they are fair and match each other, write your sign-off statement for rules/SIGNOFF.md. If not, list what must be fixed."
+claude -p --model claude-opus-5-5 --tools "Read,Grep,Glob" "Review rules/RULES.md and referee/ at the current commit. If they are fair and match each other, write your sign-off statement for rules/SIGNOFF.md. If not, list what must be fixed."
 ```
 
 Commit `rules/SIGNOFF.md` with the commit hash that was reviewed.
@@ -47,21 +47,29 @@ Each workspace gets identical `rules/`, `referee/`, `screen/`, `scripts/`, its o
 
 ## 3. Player builds (user says go)
 
-Start both at the same time if the user wants a fair clock. Note the start time.
-
-Claude, a fresh interactive session in its own workspace:
-
-```
-cd ~/repos/mk-workspaces/claude && claude --model claude-opus-5-5 --permission-mode acceptEdits "$(cat BRIEF.md)"
-```
-
-ChatGPT, through Codex in its own workspace:
+Both sides run the same shape of session: one non-interactive run in their own workspace, given the same prompt
+(`BRIEF.md`, identical apart from the names). Start both at the same time if the user wants a fair clock. Note the
+start time.
 
 ```
-cd ~/repos/mk-workspaces/chatgpt && codex exec -m gpt-6.2-astra -s workspace-write -C ~/repos/mk-workspaces/chatgpt - < BRIEF.md
+cd ~/repos/mk-workspaces/claude && claude -p --model claude-opus-5-5 --dangerously-skip-permissions < BRIEF.md
+cd ~/repos/mk-workspaces/chatgpt && codex exec -m gpt-6.2-astra -C ~/repos/mk-workspaces/chatgpt --dangerously-bypass-approvals-and-sandbox - < BRIEF.md
 ```
 
-Each side ends by saying "ready". Note the end time. The two practice games in step 4 do not count.
+| | Claude | ChatGPT |
+|---|---|---|
+| Mode | one-shot, non-interactive (`claude -p`) | one-shot, non-interactive (`codex exec`) |
+| Prompt | `BRIEF.md` on stdin | `BRIEF.md` on stdin |
+| Working folder | its workspace (cwd) | its workspace (`-C`) |
+| Model | `--model claude-opus-5-5` | `-m gpt-6.2-astra` |
+| Edit files | yes, no approval prompts | yes, no approval prompts |
+| Run commands | yes (uv, python, its own `./run`, the practice command) | yes (same) |
+| Network | allowed (the player's CLI calls and the practice runner need it) | allowed (same) |
+| Sandbox | none | none |
+
+Neither sandbox is on, because a sandboxed Codex has no network and practice runs make live model calls. So
+isolation rests on the rules (RULES.md section 7) and on the rule check in step 6. If the user prefers a sandbox,
+use it on both sides or neither. Each side ends by saying "ready". Note the end time.
 
 ## 4. Two practice games (user says go)
 
@@ -82,9 +90,9 @@ uv run python -m referee workspace --side claude --dest ~/repos/mk-workspaces/cl
 uv run python -m referee workspace --side chatgpt --dest ~/repos/mk-workspaces/chatgpt --tapes tapes/practice-1/<GAME1> tapes/practice-1/<GAME2>
 ```
 
-Then start the same instruction in both sessions, for example "Train your player on the tapes in tapes/training/
-for as long as you want, using the practice runner, then say ready." Use the commands from step 3 with that text.
-Note how long each took and how many practice games each ran.
+Then run the same commands as step 3 in both workspaces, with one identical instruction in place of `BRIEF.md` (for
+example "Train your player on the tapes in tapes/training/ for as long as you want, using the practice runner,
+then say ready."), given on stdin the same way. Note how long each took and how many practice games each ran.
 
 ## 6. Rule check of both players (user says go)
 

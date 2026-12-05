@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from referee.tape import TapeWriter
+from referee.__main__ import main
 from referee.workspaces import make_workspace
 
 REPO = Path(__file__).resolve().parent.parent
@@ -68,3 +69,29 @@ def test_workspace_doctor_runs(tmp_path):
     ws = make_workspace(REPO, "chatgpt", tmp_path / "ws")
     r = subprocess.run(["uv", "run", "python", "-m", "referee", "doctor"], cwd=ws, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_workspaces_hold_no_operator_files_or_other_paths(tmp_path):
+    wss = {side: make_workspace(REPO, side, tmp_path / f"mk-workspaces-{side}" / "ws") for side in ("claude", "chatgpt")}
+    for side, ws in wss.items():
+        other = wss["chatgpt" if side == "claude" else "claude"]
+        assert sorted(p.name for p in (ws / "rules").iterdir()) == ["RULES.md"]
+        for name in ["RUNBOOK.md", "BRIEF-audit.md", "SIGNOFF.md", "BRIEF-player.md"]:
+            assert not list(ws.rglob(name)), name
+        banned = [str(other), str(other.parent), "~/repos/mk", "mk-workspaces", str(REPO)]
+        for f in ws.rglob("*"):
+            if not f.is_file() or ".git" in f.relative_to(ws).parts or f.name == "mk.toml":  # mk.toml names the ROM/core/states
+                continue
+            text = f.read_bytes().decode("utf-8", "ignore")
+            assert not [b for b in banned if b in text], f
+
+
+def test_workspace_cli_guards(tmp_path, capsys):
+    tape = tmp_path / "game"
+    TapeWriter(tape, {"game_id": "g"}).write_start_state(b"s")
+    dest = tmp_path / "ws"
+    assert main(["workspace", "--side", "claude", "--dest", str(dest), "--tapes", str(tape)]) == 0
+    assert main(["workspace", "--side", "chatgpt", "--dest", str(dest), "--tapes", str(tape)]) == 1  # wrong side
+    assert "not the chatgpt workspace" in capsys.readouterr().err
+    assert main(["workspace", "--side", "claude", "--dest", str(dest), "--tapes", str(tape)]) == 1  # tape already there
+    assert "cannot add tapes" in capsys.readouterr().err

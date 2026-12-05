@@ -12,7 +12,8 @@ Side = Literal["claude", "chatgpt"]
 SIDES = ("claude", "chatgpt")
 AI_NAMES = {"claude": "Claude", "chatgpt": "ChatGPT"}
 CLIS = {"claude": "claude", "chatgpt": "codex"}
-COPY_DIRS = ("rules", "referee", "screen", "scripts")  # the other player's folder, tapes, docs, replay stay out
+COPY_DIRS = ("referee", "screen", "scripts")  # the other player's folder, tapes, docs, replay stay out
+RULES_FILE = Path("rules") / "RULES.md"  # the only file of rules/ a player gets; the operator's files stay in the repo
 COPY_FILES = ("pyproject.toml", "uv.lock", ".python-version", ".gitignore")
 _JUNK = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store", "node_modules", ".pytest_cache")
 
@@ -63,6 +64,8 @@ def make_workspace(repo: Path, side: Side, dest: Path, training_tapes: list[Path
     if dest.exists() and any(dest.iterdir()):
         raise FileExistsError(f"{dest} is not empty; remove it first, or add tapes with --tapes only")
     dest.mkdir(parents=True, exist_ok=True)
+    (dest / "rules").mkdir()
+    shutil.copy2(repo / RULES_FILE, dest / RULES_FILE)
     for name in COPY_DIRS:
         shutil.copytree(repo / name, dest / name, ignore=_JUNK)
     for name in COPY_FILES:

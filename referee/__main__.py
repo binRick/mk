@@ -147,10 +147,17 @@ def workspace_cli(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     dest = a.dest.expanduser().resolve()
     if (dest / "BRIEF.md").exists():  # an existing workspace: only add tapes, never touch the player's work
+        if not (dest / "players" / a.side).is_dir():
+            print(f"{dest} is not the {a.side} workspace", file=sys.stderr)
+            return 1
         if not a.tapes:
             print(f"{dest} already exists; pass --tapes to add training tapes to it", file=sys.stderr)
             return 1
-        add_training_tapes(dest, a.tapes)
+        try:
+            add_training_tapes(dest, a.tapes)
+        except FileExistsError as e:
+            print(f"cannot add tapes: {e}", file=sys.stderr)
+            return 1
     else:
         make_workspace(Path(__file__).resolve().parent.parent, a.side, dest, a.tapes)
     print(dest)
