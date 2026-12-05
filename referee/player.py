@@ -91,9 +91,16 @@ def run_as_cleanup(user: str) -> list[str]:
     return ["sudo", "-n", "-u", user, "/usr/bin/pkill", "-KILL", "-u", user]
 
 
+# macOS's own per-user agents (distnoted, cfprefsd, trustd, ...), which launchd starts again by itself after a kill.
+# They are Apple's programs, not the player's, so they don't count as leftovers.
+SYSTEM_AGENT_DIRS = ("/usr/sbin/", "/usr/libexec/", "/System/")
+
+
 def run_as_check(user: str) -> list[str]:
-    """Lists the processes of a run_as player's user: exit 1 means there are none."""
-    return ["/usr/bin/pgrep", "-u", user]
+    """Lists the processes of a run_as player's user, apart from macOS's own agents (SYSTEM_AGENT_DIRS): exit 1
+    means there are none."""
+    skip = "|".join(SYSTEM_AGENT_DIRS)
+    return ["/bin/sh", "-c", f"/bin/ps -U {shlex.quote(user)} -o comm= | /usr/bin/grep -vE '^({skip})'"]
 
 
 def _start_time(pid: int) -> str | None:
@@ -139,8 +146,8 @@ async def _exit_code(cmd: list[str]) -> int | None:
 async def clear_stale(label: str, *, run_as: str | None = None, pid_file: Path | None = None) -> None:
     """Before a player is started (a new game or a resume): make sure nothing from an earlier attempt still runs for
     it, or raise StalePlayerError. A referee that crashed never ran its own clean-up, so an old player (or the model
-    CLI it started) could still be running. A run_as player: kill every process of its user and check with pgrep that
-    none is left. A local player: kill the process group noted in its pid file, if it is still there."""
+    CLI it started) could still be running. A run_as player: kill every process of its user and check with ps that
+    none is left (macOS's own agents aside). A local player: kill the process group noted in its pid file, if it is still there."""
     if run_as:
         check = run_as_check(run_as)
         for _ in range(STALE_TRIES):

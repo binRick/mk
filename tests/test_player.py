@@ -566,10 +566,18 @@ async def test_clear_stale_kills_and_checks_a_run_as_user(tmp_path, monkeypatch)
         await clear_stale("P2", run_as="mkchatgpt")
 
 
-def test_run_as_check_is_pgrep_of_the_user():
+def test_run_as_check_lists_the_users_processes_but_not_macos_agents():
+    import subprocess
     from referee.player import run_as_check
-
-    assert run_as_check("mkclaude") == ["/usr/bin/pgrep", "-u", "mkclaude"]
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+    assert subprocess.run(run_as_check(me), capture_output=True).returncode == 0  # this test itself runs as me
+    cmd = run_as_check("mkclaude")
+    assert cmd[:2] == ["/bin/sh", "-c"] and "-U mkclaude" in cmd[2]
+    for agent in ("/usr/sbin/distnoted", "/usr/libexec/trustd", "/System/Library/x"):
+        filt = subprocess.run(["/bin/sh", "-c", cmd[2].split("| ", 1)[1]], input=agent + "\n", capture_output=True, text=True)
+        assert filt.returncode == 1, agent
+    filt = subprocess.run(["/bin/sh", "-c", cmd[2].split("| ", 1)[1]], input="/bin/bash\n", capture_output=True, text=True)
+    assert filt.returncode == 0
 
 
 async def test_a_local_player_notes_its_group_while_it_runs(cfg, tmp_path):
