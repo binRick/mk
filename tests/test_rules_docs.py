@@ -75,6 +75,9 @@ def test_runbook_runs_the_approved_players_as_their_own_users():
     script = (REPO / "ops" / "setup-player-users.sh").read_text()
     assert "SHOTS=/Users/Shared/mk-shots" in script and "start_states" in script
     assert "!use_pty" not in script and "Defaults" not in script  # use_pty stays on for the AI sessions
+    rule = script[script.index("RULE_TMP="):script.index('rm -f "$RULE_TMP"\n', script.index("install "))]
+    assert rule.index('visudo -cf "$RULE_TMP"') < rule.index("install -o root -g wheel -m 440 \"$RULE_TMP\" /etc/sudoers.d/mk-players")
+    assert "> /etc/sudoers.d" not in script  # never written there unchecked
     assert "pkill -KILL -u <user>" in runbook
 
 

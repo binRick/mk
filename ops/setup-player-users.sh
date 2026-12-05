@@ -62,9 +62,12 @@ done
 echo "== 3. let $OP start commands as the two users without a password (only as them)"
 # use_pty stays on (the default): an unsandboxed AI session started with sudo never gets your terminal. The referee
 # cleans up a run_as player with: sudo -n -u <user> /usr/bin/pkill -KILL -u <user>
-printf '%s ALL=(mkclaude,mkchatgpt) NOPASSWD: ALL\n' "$OP" > /etc/sudoers.d/mk-players
-chmod 440 /etc/sudoers.d/mk-players
-visudo -cf /etc/sudoers.d/mk-players
+# Written to a temp file and checked there; only a rule that passes visudo is installed (mode 440).
+RULE_TMP="$(mktemp /private/tmp/mk-players.sudoers.XXXXXX)"
+printf '%s ALL=(mkclaude,mkchatgpt) NOPASSWD: ALL\n' "$OP" > "$RULE_TMP"
+if ! visudo -cf "$RULE_TMP"; then rm -f "$RULE_TMP"; echo "sudoers rule failed visudo; nothing installed" >&2; exit 1; fi
+install -o root -g wheel -m 440 "$RULE_TMP" /etc/sudoers.d/mk-players
+rm -f "$RULE_TMP"
 
 echo "== 4. workspaces"
 for SIDE in claude chatgpt; do
