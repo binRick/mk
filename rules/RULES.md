@@ -268,7 +268,8 @@ pause of either kind is resumed like one for a down player.
 
 Before it starts a player, for a new game or a resume, the referee makes sure nothing from an earlier attempt is
 still running for it: it kills what is left (for a player that runs as its own user, every process of that user) and
-checks that nothing is. If it cannot confirm this, it does not start the game and the operator must look.
+checks that nothing is (apart from a fixed list of macOS's own background programs, which the system restarts by
+itself). If it cannot confirm this, it does not start the game and the operator must look.
 
 On resume, the players are started again and the game goes on from exactly the state after the last completed
 decision, which is `last_retained_decision`; the next decision is asked with `attempt` one higher (section 3). Each

@@ -91,22 +91,40 @@ def run_as_cleanup(user: str) -> list[str]:
     return ["sudo", "-n", "-u", user, "/usr/bin/pkill", "-KILL", "-u", user]
 
 
-# macOS's own per-user agents (distnoted, cfprefsd, trustd, ...), which launchd starts again by itself after a kill.
-# They are Apple's programs, not the player's, so they don't count as leftovers.
-SYSTEM_AGENT_DIRS = ("/usr/sbin/", "/usr/libexec/", "/System/")
+# macOS's own per-user agents, which launchd (pid 1) starts again by itself right after a kill. Only these exact Apple
+# programs, run by launchd, are not counted as leftovers; anything else (an interpreter under /System included) is.
+SYSTEM_AGENTS = frozenset({
+    "/usr/sbin/distnoted", "/usr/sbin/cfprefsd", "/usr/libexec/lsd", "/usr/libexec/pkd", "/usr/libexec/trustd",
+    "/usr/libexec/containermanagerd", "/usr/libexec/secd", "/usr/libexec/nsurlsessiond", "/usr/libexec/usernoted",
+    "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/"
+    "mdbulkimport",
+    "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/"
+    "mdworker_shared",
+})
 
 
 def run_as_check(user: str) -> list[str]:
-    """Lists the executables of a run_as player's user's processes, one per line (see run_as_leftovers)."""
-    return ["/bin/ps", "-U", user, "-o", "comm="]
+    """Lists a run_as player's user's processes, "<parent pid> <executable>" per line (see run_as_leftovers)."""
+    return ["/bin/ps", "-U", user, "-o", "ppid=,comm="]
 
 
 def run_as_leftovers(code: int | None, out: str, err: str) -> list[str] | None:
-    """What run_as_check's output says is still running for the user, apart from macOS's own agents; None when it
-    can't be trusted (no exit code, an exit other than 0 or 1, anything on stderr, or exit 1 with output)."""
+    """What run_as_check's output says is still running for the user, apart from SYSTEM_AGENTS run by launchd; None
+    when it can't be trusted (no exit code, an exit other than 0 or 1, anything on stderr, exit 1 with output, or a
+    line it can't read)."""
     if code not in (0, 1) or err.strip() or (code == 1 and out.strip()):
         return None
-    return [line.strip() for line in out.splitlines() if line.strip() and not line.strip().startswith(SYSTEM_AGENT_DIRS)]
+    left = []
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit():
+            return None
+        ppid, exe = int(parts[0]), parts[1].strip()
+        if not (ppid == 1 and exe in SYSTEM_AGENTS):
+            left.append(exe)
+    return left
 
 
 def _start_time(pid: int) -> str | None:
@@ -168,10 +186,11 @@ async def clear_stale(label: str, *, run_as: str | None = None, pid_file: Path |
     if run_as:
         check, kill = run_as_check(run_as), run_as_cleanup(run_as)
         for _ in range(STALE_TRIES):
-            killed = await _exit_code(kill)  # pkill: 0 killed some, 1 found none
-            if killed not in (0, 1):
+            killed, _, kill_err = await _output(kill)  # pkill: 0 killed some, 1 found none, and prints nothing
+            if killed not in (0, 1) or kill_err.strip():  # sudo refusing also exits 1, but says so on stderr
                 raise StalePlayerError(f"{label}: cannot kill what runs as {run_as} ({' '.join(kill)} gave "
-                                       f"{'no exit code' if killed is None else f'exit {killed}'}); not starting")
+                                       f"{'no exit code' if killed is None else f'exit {killed}'}"
+                                       f"{': ' + kill_err.strip()[:200] if kill_err.strip() else ''}); not starting")
             code, out, err = await _output(check)
             left = run_as_leftovers(code, out, err)
             if left is None:

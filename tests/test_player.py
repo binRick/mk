@@ -556,33 +556,37 @@ async def test_clear_stale_kills_and_checks_a_run_as_user(tmp_path, monkeypatch)
     monkeypatch.setattr(player_mod, "STALE_WAIT_S", 0.01)
     # the player's CLI is listed twice, then only a macOS agent
     monkeypatch.setattr(player_mod, "run_as_check", lambda u: [
-        "sh", "-c", f"echo check >> {calls}; echo /usr/sbin/distnoted; "
-                    f"[ $(grep -c check {calls}) -ge 3 ] || echo /opt/homebrew/bin/codex"])
+        "sh", "-c", f"echo check >> {calls}; echo '    1 /usr/sbin/distnoted'; "
+                    f"[ $(grep -c check {calls}) -ge 3 ] || echo '  412 /opt/homebrew/bin/codex'"])
     await clear_stale("P2 (chatgpt)", run_as="mkchatgpt")
     assert calls.read_text().split() == ["kill", "check"] * 3
-    monkeypatch.setattr(player_mod, "run_as_check", lambda u: ["sh", "-c", "echo /bin/bash"])
+    monkeypatch.setattr(player_mod, "run_as_check", lambda u: ["sh", "-c", "echo '1 /bin/bash'"])
     with pytest.raises(StalePlayerError, match="still running after"):
         await clear_stale("P2", run_as="mkchatgpt")
-    for bad in ("exit 3", "echo 'ps: denied' >&2; exit 1", "echo 'ps: denied' >&2", "echo /bin/bash; exit 1"):
+    for bad in ("exit 3", "echo 'ps: denied' >&2; exit 1", "echo 'ps: denied' >&2", "echo '1 /bin/bash'; exit 1", "echo garbage"):
         monkeypatch.setattr(player_mod, "run_as_check", lambda u, bad=bad: ["sh", "-c", bad])
         with pytest.raises(StalePlayerError, match="cannot check"):
             await clear_stale("P2", run_as="mkchatgpt")
     monkeypatch.setattr(player_mod, "run_as_check", lambda u: ["sh", "-c", "true"])
-    monkeypatch.setattr(player_mod, "run_as_cleanup", lambda u: ["sh", "-c", "exit 2"])
-    with pytest.raises(StalePlayerError, match="cannot kill"):
-        await clear_stale("P2", run_as="mkchatgpt")
+    for bad in ("exit 2", "echo 'sudo: a password is required' >&2; exit 1"):
+        monkeypatch.setattr(player_mod, "run_as_cleanup", lambda u, bad=bad: ["sh", "-c", bad])
+        with pytest.raises(StalePlayerError, match="cannot kill"):
+            await clear_stale("P2", run_as="mkchatgpt")
 
 
-def test_run_as_leftovers_ignores_macos_agents_and_distrusts_failures():
+def test_run_as_leftovers_ignores_only_named_macos_agents_and_distrusts_failures():
     from referee.player import run_as_check, run_as_leftovers
-    assert run_as_check("mkclaude") == ["/bin/ps", "-U", "mkclaude", "-o", "comm="]
-    agents = "/usr/sbin/distnoted\n/usr/libexec/trustd\n/System/Library/x\n"
+    assert run_as_check("mkclaude") == ["/bin/ps", "-U", "mkclaude", "-o", "ppid=,comm="]
+    agents = "    1 /usr/sbin/distnoted\n    1 /usr/libexec/trustd\n"
     assert run_as_leftovers(0, agents, "") == []
     assert run_as_leftovers(1, "", "") == []
-    assert run_as_leftovers(0, agents + "/opt/homebrew/bin/codex\n", "") == ["/opt/homebrew/bin/codex"]
+    assert run_as_leftovers(0, agents + "  77 /opt/homebrew/bin/codex\n", "") == ["/opt/homebrew/bin/codex"]
+    ruby = "/System/Library/Frameworks/Ruby.framework/Versions/2.6/usr/bin/ruby"
+    assert run_as_leftovers(0, f"    1 {ruby}\n", "") == [ruby]  # an interpreter under /System still counts
+    assert run_as_leftovers(0, "  500 /usr/sbin/distnoted\n", "") == ["/usr/sbin/distnoted"]  # not run by launchd
     assert run_as_leftovers(1, "", "ps: No ruser named 'x'") is None
     assert run_as_leftovers(2, "", "") is None and run_as_leftovers(None, "", "") is None
-    assert run_as_leftovers(1, "/bin/bash\n", "") is None
+    assert run_as_leftovers(1, "1 /bin/bash\n", "") is None and run_as_leftovers(0, "garbage\n", "") is None
 
 
 async def test_a_local_player_notes_its_group_while_it_runs(cfg, tmp_path):
