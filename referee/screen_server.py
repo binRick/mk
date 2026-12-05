@@ -69,7 +69,6 @@ class _Handler(SimpleHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         client = _Client()
         self.server.add_client(client)  # registered before the snapshot, so nothing between them is missed
