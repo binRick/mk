@@ -37,6 +37,11 @@ Commit `rules/SIGNOFF.md` with the commit hash that was reviewed.
 
 ## 2. Create the two workspaces (no model calls)
 
+Chosen setup (option B): run `sudo bash ops/setup-player-users.sh` once. It creates the macOS users `mkclaude` and
+`mkchatgpt`, their workspaces `/Users/mkclaude/workspace` and `/Users/mkchatgpt/workspace`, the shared read-only
+assets in `/Users/Shared/mk-assets`, both logins, and checks that neither user can read your home folder or the other's.
+The commands below are the manual equivalent without separate users.
+
 ```
 uv run python -m referee workspace --side claude --dest ~/repos/mk-workspaces/claude
 uv run python -m referee workspace --side chatgpt --dest ~/repos/mk-workspaces/chatgpt
@@ -52,8 +57,8 @@ Both sides run the same shape of session: one non-interactive run in their own w
 start time.
 
 ```
-cd ~/repos/mk-workspaces/claude && claude -p --model claude-opus-5-5 --dangerously-skip-permissions < BRIEF.md
-cd ~/repos/mk-workspaces/chatgpt && codex exec -m gpt-6.2-astra -C ~/repos/mk-workspaces/chatgpt --dangerously-bypass-approvals-and-sandbox - < BRIEF.md
+sudo -u mkclaude -H env -i HOME=/Users/mkclaude bash -c '. ~/.mk-env && cd ~/workspace && claude -p --model claude-opus-5-5 --dangerously-skip-permissions < BRIEF.md'
+sudo -u mkchatgpt -H env -i HOME=/Users/mkchatgpt bash -c '. ~/.mk-env && cd ~/workspace && codex exec -m gpt-6.2-astra --dangerously-bypass-approvals-and-sandbox - < BRIEF.md'
 ```
 
 | | Claude | ChatGPT |
