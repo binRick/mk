@@ -7,6 +7,7 @@ const SPARK_CAP_S = 6;
 const NEAR_LIMIT_S = 15; // a bar this slow is near the 20 s answer limit
 const GAMES_TO_WIN = 3;
 const DEFAULT_FRAMES = 12;
+const LONG_SAY = 110; // characters; a longer sentence is set smaller so 200 characters still fit the card
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const secs = s => `${Number(s).toFixed(2)} s`;
@@ -101,7 +102,7 @@ function nowHtml(p, decision, now_ms) {
       + `<div class="q quiet">Stood still: ${esc(c.status)}.</div>`;
   }
   return `<div class="meta"><span class="lbl hi">Decision ${esc(c.decision)} · says</span><span class="mono">${secs(c.seconds)}</span></div>`
-    + `<div class="q">“${esc(c.say)}”</div>`;
+    + `<div class="q${c.say.length > LONG_SAY ? " long" : ""}">“${esc(c.say)}”</div>`;
 }
 
 function histHtml(p) {
