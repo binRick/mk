@@ -11,7 +11,7 @@ Keep a log of start and end times for every stage that is symmetric (build, prac
 Both logins must offer both models. This makes one tiny model call each.
 
 ```
-claude -p --model claude-opus-5-5 --effort low --tools "" "Reply with the single word OK."
+claude -p --model claude-opus-5-5 --effort low --tools "" -- "Reply with the single word OK."
 codex exec -m gpt-6.2-astra -c model_reasoning_effort="low" -s read-only --skip-git-repo-check "Reply with the single word OK."
 uv run python -m referee doctor
 ```
@@ -30,7 +30,7 @@ side runs the same one-shot, read-only review of the fixed commit, and pastes it
 
 ```
 codex exec -m gpt-6.2-astra -c model_reasoning_effort="high" -s read-only -C ~/repos/mk -o ~/repos/mk/.superpowers/signoff-codex.md "Review rules/RULES.md and referee/ at the current commit. If they are fair and match each other, write your sign-off statement for rules/SIGNOFF.md. If not, list what must be fixed."
-claude -p --model claude-opus-5-5 --tools "Read,Grep,Glob" "Review rules/RULES.md and referee/ at the current commit. If they are fair and match each other, write your sign-off statement for rules/SIGNOFF.md. If not, list what must be fixed."
+claude -p --model claude-opus-5-5 --tools "Read,Grep,Glob" -- "Review rules/RULES.md and referee/ at the current commit. If they are fair and match each other, write your sign-off statement for rules/SIGNOFF.md. If not, list what must be fixed."
 ```
 
 Commit `rules/SIGNOFF.md` with the commit hash that was reviewed.
@@ -126,7 +126,7 @@ Codex checks Claude's player, and a Claude session checks ChatGPT's, against sec
 ```
 codex exec -m gpt-6.2-astra -c model_reasoning_effort="high" -s read-only -C ~/repos/mk-workspaces/claude \
   "Check players/claude against section 7 of rules/RULES.md. In particular, check that during a game it reads no file but the screenshot path it is given: never a game folder's records.jsonl, its logs/ folder or any other tape file of a game being played. List every breach with file and line, or say there is none."
-claude -p --model claude-opus-5-5 --tools "Read,Grep,Glob" --add-dir ~/repos/mk-workspaces/chatgpt \
+claude -p --model claude-opus-5-5 --tools "Read,Grep,Glob" --add-dir ~/repos/mk-workspaces/chatgpt -- \
   "Check ~/repos/mk-workspaces/chatgpt/players/chatgpt against section 7 of ~/repos/mk/rules/RULES.md. In particular, check that during a game it reads no file but the screenshot path it is given: never a game folder's records.jsonl, its logs/ folder or any other tape file of a game being played. List every breach with file and line, or say there is none."
 ```
 
