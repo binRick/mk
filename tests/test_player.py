@@ -547,37 +547,42 @@ async def test_clear_stale_refuses_when_it_cannot_kill_the_leftover(tmp_path):
 
 
 async def test_clear_stale_kills_and_checks_a_run_as_user(tmp_path, monkeypatch):
-    """pkill, then pgrep until it finds nothing (exit 1); still there after the tries, or no answer: refused."""
+    """pkill, then ps until only macOS agents are left; still there after the tries, a failed kill, or a check that
+    fails in any way: refused, never taken as clear."""
     from referee.player import StalePlayerError, clear_stale
 
     calls = tmp_path / "calls"
-    monkeypatch.setattr(player_mod, "run_as_cleanup", lambda u: ["sh", "-c", f"echo kill >> {calls}"])
+    monkeypatch.setattr(player_mod, "run_as_cleanup", lambda u: ["sh", "-c", f"echo kill >> {calls}; exit 1"])
     monkeypatch.setattr(player_mod, "STALE_WAIT_S", 0.01)
-    # pgrep finds processes twice, then none
+    # the player's CLI is listed twice, then only a macOS agent
     monkeypatch.setattr(player_mod, "run_as_check", lambda u: [
-        "sh", "-c", f"echo check >> {calls}; [ $(grep -c check {calls}) -ge 3 ] && exit 1; exit 0"])
+        "sh", "-c", f"echo check >> {calls}; echo /usr/sbin/distnoted; "
+                    f"[ $(grep -c check {calls}) -ge 3 ] || echo /opt/homebrew/bin/codex"])
     await clear_stale("P2 (chatgpt)", run_as="mkchatgpt")
     assert calls.read_text().split() == ["kill", "check"] * 3
-    monkeypatch.setattr(player_mod, "run_as_check", lambda u: ["sh", "-c", "exit 0"])
+    monkeypatch.setattr(player_mod, "run_as_check", lambda u: ["sh", "-c", "echo /bin/bash"])
     with pytest.raises(StalePlayerError, match="still running after"):
         await clear_stale("P2", run_as="mkchatgpt")
-    monkeypatch.setattr(player_mod, "run_as_check", lambda u: ["sh", "-c", "exit 3"])
-    with pytest.raises(StalePlayerError, match="cannot check"):
+    for bad in ("exit 3", "echo 'ps: denied' >&2; exit 1", "echo 'ps: denied' >&2", "echo /bin/bash; exit 1"):
+        monkeypatch.setattr(player_mod, "run_as_check", lambda u, bad=bad: ["sh", "-c", bad])
+        with pytest.raises(StalePlayerError, match="cannot check"):
+            await clear_stale("P2", run_as="mkchatgpt")
+    monkeypatch.setattr(player_mod, "run_as_check", lambda u: ["sh", "-c", "true"])
+    monkeypatch.setattr(player_mod, "run_as_cleanup", lambda u: ["sh", "-c", "exit 2"])
+    with pytest.raises(StalePlayerError, match="cannot kill"):
         await clear_stale("P2", run_as="mkchatgpt")
 
 
-def test_run_as_check_lists_the_users_processes_but_not_macos_agents():
-    import subprocess
-    from referee.player import run_as_check
-    me = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
-    assert subprocess.run(run_as_check(me), capture_output=True).returncode == 0  # this test itself runs as me
-    cmd = run_as_check("mkclaude")
-    assert cmd[:2] == ["/bin/sh", "-c"] and "-U mkclaude" in cmd[2]
-    for agent in ("/usr/sbin/distnoted", "/usr/libexec/trustd", "/System/Library/x"):
-        filt = subprocess.run(["/bin/sh", "-c", cmd[2].split("| ", 1)[1]], input=agent + "\n", capture_output=True, text=True)
-        assert filt.returncode == 1, agent
-    filt = subprocess.run(["/bin/sh", "-c", cmd[2].split("| ", 1)[1]], input="/bin/bash\n", capture_output=True, text=True)
-    assert filt.returncode == 0
+def test_run_as_leftovers_ignores_macos_agents_and_distrusts_failures():
+    from referee.player import run_as_check, run_as_leftovers
+    assert run_as_check("mkclaude") == ["/bin/ps", "-U", "mkclaude", "-o", "comm="]
+    agents = "/usr/sbin/distnoted\n/usr/libexec/trustd\n/System/Library/x\n"
+    assert run_as_leftovers(0, agents, "") == []
+    assert run_as_leftovers(1, "", "") == []
+    assert run_as_leftovers(0, agents + "/opt/homebrew/bin/codex\n", "") == ["/opt/homebrew/bin/codex"]
+    assert run_as_leftovers(1, "", "ps: No ruser named 'x'") is None
+    assert run_as_leftovers(2, "", "") is None and run_as_leftovers(None, "", "") is None
+    assert run_as_leftovers(1, "/bin/bash\n", "") is None
 
 
 async def test_a_local_player_notes_its_group_while_it_runs(cfg, tmp_path):

@@ -228,7 +228,8 @@ A player is *down* only if one of these happens:
 - its process exits, at any time from its start until the game has been scored, including after its last answer
   (a game is scored, and counts, at the moment the referee saves its result, `result.json` in the game's tape;
   `game_over` is sent to both players only after that, and nothing after that moment changes the result or makes
-  the game be played again);
+  the game be played again; the referee's last check that both players are up is made just before it starts saving,
+  and a player that goes down after that check cannot stop the game counting);
 - it closes its standard output (down at once, even while its process goes on running);
 - the referee cannot write a `decide` message to it (for example because it closed its standard input) while its
   process is still running;

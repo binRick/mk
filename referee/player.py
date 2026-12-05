@@ -97,10 +97,16 @@ SYSTEM_AGENT_DIRS = ("/usr/sbin/", "/usr/libexec/", "/System/")
 
 
 def run_as_check(user: str) -> list[str]:
-    """Lists the processes of a run_as player's user, apart from macOS's own agents (SYSTEM_AGENT_DIRS): exit 1
-    means there are none."""
-    skip = "|".join(SYSTEM_AGENT_DIRS)
-    return ["/bin/sh", "-c", f"/bin/ps -U {shlex.quote(user)} -o comm= | /usr/bin/grep -vE '^({skip})'"]
+    """Lists the executables of a run_as player's user's processes, one per line (see run_as_leftovers)."""
+    return ["/bin/ps", "-U", user, "-o", "comm="]
+
+
+def run_as_leftovers(code: int | None, out: str, err: str) -> list[str] | None:
+    """What run_as_check's output says is still running for the user, apart from macOS's own agents; None when it
+    can't be trusted (no exit code, an exit other than 0 or 1, anything on stderr, or exit 1 with output)."""
+    if code not in (0, 1) or err.strip() or (code == 1 and out.strip()):
+        return None
+    return [line.strip() for line in out.splitlines() if line.strip() and not line.strip().startswith(SYSTEM_AGENT_DIRS)]
 
 
 def _start_time(pid: int) -> str | None:
@@ -134,6 +140,17 @@ def _group_left(pgid: int, started: str | None) -> bool:
     return pgid not in live or live[pgid] == started
 
 
+async def _output(cmd: list[str]) -> tuple[int | None, str, str]:
+    """(exit code, stdout, stderr) of a short command; the code is None if it could not run or did not end in time."""
+    try:
+        p = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.DEVNULL,
+                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        out, err = await asyncio.wait_for(p.communicate(), CLEANUP_TIMEOUT_S)
+        return p.returncode, out.decode(errors="replace"), err.decode(errors="replace")
+    except (OSError, TimeoutError):
+        return None, "", ""
+
+
 async def _exit_code(cmd: list[str]) -> int | None:
     try:
         p = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.DEVNULL,
@@ -147,17 +164,22 @@ async def clear_stale(label: str, *, run_as: str | None = None, pid_file: Path |
     """Before a player is started (a new game or a resume): make sure nothing from an earlier attempt still runs for
     it, or raise StalePlayerError. A referee that crashed never ran its own clean-up, so an old player (or the model
     CLI it started) could still be running. A run_as player: kill every process of its user and check with ps that
-    none is left (macOS's own agents aside). A local player: kill the process group noted in its pid file, if it is still there."""
+    none is left (macOS's own agents aside); a kill or a check that fails is a refusal, never a pass. A local player: kill the process group noted in its pid file, if it is still there."""
     if run_as:
-        check = run_as_check(run_as)
+        check, kill = run_as_check(run_as), run_as_cleanup(run_as)
         for _ in range(STALE_TRIES):
-            await _exit_code(run_as_cleanup(run_as))
-            code = await _exit_code(check)
-            if code == 1:
-                return
-            if code != 0:
+            killed = await _exit_code(kill)  # pkill: 0 killed some, 1 found none
+            if killed not in (0, 1):
+                raise StalePlayerError(f"{label}: cannot kill what runs as {run_as} ({' '.join(kill)} gave "
+                                       f"{'no exit code' if killed is None else f'exit {killed}'}); not starting")
+            code, out, err = await _output(check)
+            left = run_as_leftovers(code, out, err)
+            if left is None:
                 raise StalePlayerError(f"{label}: cannot check what runs as {run_as} ({' '.join(check)} gave "
-                                       f"{'no exit code' if code is None else f'exit {code}'}); not starting")
+                                       f"{'no exit code' if code is None else f'exit {code}'}"
+                                       f"{': ' + err.strip()[:200] if err.strip() else ''}); not starting")
+            if not left:
+                return
             await asyncio.sleep(STALE_WAIT_S)
         raise StalePlayerError(f"{label}: processes of {run_as} are still running after {STALE_TRIES} tries to kill "
                                f"them ({' '.join(run_as_cleanup(run_as))}); not starting")

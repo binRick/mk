@@ -388,7 +388,10 @@ class _Game:
     def _closes_at(self, side: str, a: Answer, downs: dict[str, float]) -> float:
         """A side's closing moment: its reply line's receipt, or its deadline when it gave none in time."""
         if a.status == "down":
-            return downs.get(side, time.monotonic())
+            down = downs.get(side, time.monotonic())
+            if a.dispatched is not None:  # no reply by its deadline: it closed then, even if it went down later
+                down = min(down, a.dispatched + self.cfg.answer_timeout_s)
+            return down
         if a.received is not None:
             return a.received
         return a.dispatched + self.cfg.answer_timeout_s

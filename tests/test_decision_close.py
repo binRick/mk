@@ -126,3 +126,17 @@ async def test_an_exit_before_the_other_side_s_deadline_voids_it(cfg, tmp_path):
         assert set(down) == {"P1"} and (answers.get("P2") is None or answers["P2"].status == "late")
     finally:
         await stop(g)
+
+
+async def test_a_side_that_misses_its_deadline_and_then_exits_does_not_void_it(cfg, tmp_path):
+    """P1 answers at once; P2 gives no reply by its deadline (0.3 s) and exits at about 0.45 s. The decision closed at
+    P2's deadline, before its exit, so P1's move stands even though the referee only looks after both."""
+    import dataclasses
+
+    fast = dataclasses.replace(cfg, answer_timeout_s=0.3)
+    g = await game(fast, tmp_path, player(), player(before=0.45, reply="sys.exit(0)"))
+    try:
+        answers, down = await ask_with_a_busy_referee(g, 1.0)
+        assert down == {} and answers["P1"].status == "ok" and answers["P2"].status in ("late", "down")
+    finally:
+        await stop(g)
