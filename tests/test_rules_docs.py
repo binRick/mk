@@ -171,7 +171,7 @@ def test_rules_publish_the_sign_off_round():
 def test_rules_publish_the_second_sign_off_round():
     flat = " ".join(RULES.split())
     for s in [
-        "until both sides have answered (or run out of time)", "answers and then exits while the other side",
+        "answers and then exits while the other side",
         "The frame that reaches 30000 is the last one run", "If the game ended on or before that frame, it is scored",
         "a JSON integer of at most 18 digits", "no fraction, exponent or leading zero",
         "Never read files owned by the other player's user wherever they are",
@@ -207,3 +207,15 @@ def test_setup_script_makes_the_core_folder_private_temp_and_skips_working_login
     assert script.index("claude auth status") < script.index("read -rs TOKEN")
     assert ">> /Users/mkclaude/.mk-env" not in script  # never appends a second token
     assert "practice --p1 dummy:random:1" in script
+
+
+def test_rules_publish_the_exact_void_cutoff():
+    flat = " ".join(RULES.split())
+    for s in ["The decision closes at the later of the two sides' closing moments",
+              "at or before the moment it closes", "The referee pauses at once; it does not wait for the other side's",
+              "the match pauses right after its frames, before anything else is asked",
+              "checks at least every 0.05 seconds", "only the moments decide"]:
+        assert s in flat, s
+    from referee.player import EXIT_POLL_S
+
+    assert EXIT_POLL_S <= 0.05

@@ -195,6 +195,9 @@ class PlayerProcess:
         self._discarded: list[str] = []
         self._exit_reason: str | None = None
         self._stopped = False
+        self._deadline: float | None = None  # monotonic deadline of the decision being asked, while it is asked
+        self.down_at: float | None = None  # monotonic time the player went down (exit seen, stdout closed, write failed)
+        self.down_event = asyncio.Event()  # set when down_at is
 
     @property
     def pid(self) -> int | None:
@@ -204,6 +207,24 @@ class PlayerProcess:
     @property
     def alive(self) -> bool:
         return self._proc is not None and self.exit_reason is None
+
+    @property
+    def deadline(self) -> float | None:
+        """The monotonic deadline of the decision being asked, or None when none is."""
+        return self._deadline
+
+    def sync(self) -> None:
+        """Take in now whatever the reader thread has already handed over (lines, the end of stdout)."""
+        self._drain()
+
+    async def caught_up(self, until: float) -> None:
+        """Wait until the reader thread has handed over everything it received up to the monotonic time until."""
+        await self._reader_caught_up(until)
+
+    def _mark_down(self, at: float) -> None:
+        if self.down_at is None:
+            self.down_at = at
+            self.down_event.set()
 
     async def down_reason(self) -> str:
         """Why a down player is down. It is down already; this only gives a closing process a moment
@@ -269,7 +290,7 @@ class PlayerProcess:
         dispatched = time.monotonic()  # taken before the decision is pending: any line read earlier is stale
         pending = self._loop.create_future()
         self._dispatched, self._current, self._pending = dispatched, decision, pending
-        deadline = dispatched + timeout_s  # the loop's clock is time.monotonic()
+        deadline = self._deadline = dispatched + timeout_s  # the loop's clock is time.monotonic()
         got = None
         try:
             async with asyncio.timeout_at(deadline):
@@ -285,7 +306,7 @@ class PlayerProcess:
                 self._down("stdin_closed")
             got = _EXITED
         finally:
-            self._current = self._pending = None
+            self._current = self._pending = self._deadline = None
         if got is _EXITED:
             seconds = time.monotonic() - dispatched
             return self._answer("down", None, None, await self.down_reason(), seconds, dispatched, None)
@@ -507,6 +528,7 @@ class PlayerProcess:
             if item[0] == "eof":
                 if not self._eof:
                     self._eof = True  # stdout closed: down at once (exit_reason says why)
+                    self._mark_down(item[1])  # when the reader thread saw the end of stdout
                     self._note("stdout closed: player down")
                 self._resolve(_EXITED)
             else:
@@ -537,6 +559,8 @@ class PlayerProcess:
         return self._proc.returncode
 
     def _down(self, reason: str) -> None:
+        """Down now: its process was seen to exit, or a message could not be written to it."""
+        self._mark_down(time.monotonic())
         if self._exit_reason is None:
             self._exit_reason = reason
             self._note(f"player down: {reason}")

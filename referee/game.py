@@ -285,17 +285,11 @@ class _Game:
                                        self.round_no, s, self.seats[s].character, player_shot, f,
                                        attempt=self.attempt, last_retained_decision=self.retained)
                     for s in SIDES}
-        replies = await asyncio.gather(*(self.players[s].ask(messages[s], self.cfg.answer_timeout_s) for s in SIDES))
-        answers = dict(zip(SIDES, replies))
+        answers, down = await self._ask_both(messages)
+        if down:  # a player went down while this decision was open: it is void (its frames never run)
+            return self._down(d, down, answers)
         for s, a in answers.items():
             self.failures[s] = 0 if a.status == "ok" else self.failures[s] + 1
-        down = {s: f"{s} down: {a.error}" for s, a in answers.items() if a.status == "down"}
-        # A side can answer and then exit or close its output while the other is still answering: the decision
-        # closes only now, so that side is down while it was being asked.
-        for s, reason in (await self._lost()).items():
-            down.setdefault(s, reason)
-        if down:  # this decision is void (its frames never run); every completed one stands
-            return self._down(d, down, answers)
         self._show("answered", d, answers)
 
         applied = {s: _applied(a, n) for s, a in answers.items()}
@@ -320,6 +314,94 @@ class _Game:
                if self.failures[s] >= self.cfg.down_after_failures}
         if out:  # the failing decision stands; the match pauses after it (on resume, from the streaks if need be)
             return self._down(d, out)
+        return None
+
+    async def _ask_both(self, messages: dict[str, dict]) -> tuple[dict[str, Answer], dict[str, str]]:
+        """Ask both players at once. Returns (answers, down): down names the players that went down while the decision
+        was open, and is empty when it closed first.
+
+        Each side's closing moment is when its reply line was received, or its deadline if no answer came in time.
+        The decision closes at the later of the two. A side goes down at the moment its exit is seen, its stdout
+        closes, a write to it fails or its error signal is received, all on the one monotonic clock. A down at or
+        before the close voids the decision, and is acted on at once: the other side is not waited for. A down after
+        the close leaves the decision standing; the game loop pauses after its frames."""
+        tasks = {s: asyncio.create_task(self.players[s].ask(messages[s], self.cfg.answer_timeout_s)) for s in SIDES}
+        watch = [asyncio.create_task(p.down_event.wait()) for p in self.players.values()]
+        try:
+            await asyncio.sleep(0)  # both asks dispatch before anything is judged
+            while True:
+                for p in self.players.values():
+                    p.sync()
+                answers = {s: t.result() for s, t in tasks.items() if t.done()}
+                downs = self._down_times(answers)
+                if downs:
+                    cutoff = min(downs.values())
+                    for s in SIDES:
+                        if s not in answers and (a := await self._settle(s, tasks[s], cutoff)) is not None:
+                            answers[s] = a
+                    downs = self._down_times(answers)
+                    if len(answers) == len(SIDES):
+                        closed = max(self._closes_at(s, a, downs) for s, a in answers.items())
+                        void = any(t <= closed for t in downs.values())
+                    else:
+                        void = True  # a side was still being waited for when the first down came
+                    if not void:
+                        return answers, {}  # every down came after the close: the decision stands
+                    reasons = {}
+                    for s in SIDES:
+                        if s in downs:
+                            a = answers.get(s)
+                            why = a.error if a is not None and a.status == "down" and a.received is not None \
+                                else await self.players[s].down_reason()
+                            reasons[s] = f"{s} down: {why}"
+                    return answers, reasons
+                if len(answers) == len(SIDES):
+                    return answers, {}
+                await asyncio.wait([t for t in (*tasks.values(), *watch) if not t.done()],
+                                   return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in (*tasks.values(), *watch):
+                t.cancel()
+            await asyncio.gather(*tasks.values(), *watch, return_exceptions=True)
+
+    def _down_times(self, answers: dict[str, Answer]) -> dict[str, float]:
+        """{side: the monotonic moment it went down} for the sides that are down: an error signal (at its receipt),
+        or its process down (exit seen, stdout closed, write failed)."""
+        out = {}
+        for s in SIDES:
+            a, p = answers.get(s), self.players[s]
+            if a is not None and a.status == "down" and a.received is not None:
+                out[s] = a.received
+            elif p.down_at is not None:
+                out[s] = p.down_at
+            elif a is not None and a.status == "down":
+                out[s] = time.monotonic()
+        return out
+
+    def _closes_at(self, side: str, a: Answer, downs: dict[str, float]) -> float:
+        """A side's closing moment: its reply line's receipt, or its deadline when it gave none in time."""
+        if a.status == "down":
+            return downs.get(side, time.monotonic())
+        if a.received is not None:
+            return a.received
+        return a.dispatched + self.cfg.answer_timeout_s
+
+    async def _settle(self, side: str, task: asyncio.Task, cutoff: float) -> Answer | None:
+        """The other side's answer, if it already had one at cutoff (the first down): a reply line received by then,
+        or a deadline passed by then. Otherwise None: it was still being waited for."""
+        p = self.players[side]
+        if not task.done():
+            if p.deadline is not None and p.deadline <= cutoff:  # its time was up before the down: it is due now
+                await asyncio.wait({task}, timeout=self.cfg.answer_timeout_s)
+            else:
+                await p.caught_up(cutoff)
+                p.sync()
+                for _ in range(5):  # a reply already handed over resolves within a few loop turns
+                    if task.done():
+                        break
+                    await asyncio.sleep(0)
+        if task.done() and not task.cancelled():
+            return task.result()
         return None
 
     def _at_cap(self) -> bool:

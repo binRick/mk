@@ -231,11 +231,21 @@ on from the decisions that were kept.
 When a player is down, the referee pauses the whole match and says which player and why. It sends both players
 `bye` (without `game_over`) and stops them, and waits to be resumed. Nothing is rolled back over a player's
 failures: every completed decision stands, late and broken ones included. For 10 failures in a row, the 10th
-decision is completed (its frames run, with no buttons for the failing side) and the pause comes after it. When a
-player is found down while a decision is being asked (it exits, closes its output, cannot be written to or sends an
-`error` signal), that decision is not completed: its frames never run and it is void, for both sides. A decision is
-being asked from the moment its messages are sent until both sides have answered (or run out of time), so a player
-that answers and then exits while the other side is still answering voids that decision too.
+decision is completed (its frames run, with no buttons for the failing side) and the pause comes after it.
+
+A decision is *open* from the moment its `decide` messages are sent until it *closes*. Each side's closing moment
+is when the referee has received its whole reply line (its line feed, as in section 2), or its deadline (20 seconds
+after its `decide` message was sent) if no reply came by then. The decision closes at the later of the two sides'
+closing moments. A player goes down at the moment the referee sees its process has exited (it checks at least every
+0.05 seconds), its standard output closes, a write to it fails, or its `error` signal is received. All these moments
+are taken on the same monotonic clock as in section 2, and only the moments decide, not the order in which the
+referee happens to look at them.
+
+- A player that goes down while a decision is open (at or before the moment it closes) voids that decision, for
+  both sides: its frames never run. The referee pauses at once; it does not wait for the other side's answer. So a
+  player that answers and then exits while the other side is still answering voids that decision too.
+- A player that goes down after the decision has closed does not void it: the decision is completed (its frames run
+  with both sides' answers), and the match pauses right after its frames, before anything else is asked.
 
 The referee also pauses the match when a game is stuck: at most 30000 frames (about 8 minutes of game time) run in
 one attempt. The frame that reaches 30000 is the last one run, even in the middle of a decision's 12 frames or of a
