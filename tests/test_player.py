@@ -247,6 +247,25 @@ async def test_a_line_of_exactly_the_limit_is_read(start):
     assert a.status == "ok" and len(a.raw.encode()) == MAX_LINE_BYTES
 
 
+async def test_a_line_read_before_dispatch_is_stale(start):
+    """The player writes a reply for decision 1 before it has been sent decision 1. The line reaches the referee's
+    reader before dispatch but is only looked at after the decision is pending (the loop was busy): it is discarded,
+    and the real answer counts."""
+    p = await start([sys.executable, "-c", (
+        "import json, sys, time\n"
+        "sys.stdin.readline(); time.sleep(0.4)\n"
+        "print(json.dumps({'decision': 1, 'frames': [[]] * 12, 'say': 'Early.'}), flush=True)\n"
+        "for line in sys.stdin:\n"
+        "    m = json.loads(line)\n"
+        "    if m['type'] == 'decide':\n"
+        "        print(json.dumps({'decision': m['decision'], 'frames': [[]] * 12, 'say': 'Real.'}), flush=True)\n"
+    )])
+    time.sleep(1.0)  # the early line is read by the reader thread, but the loop does not look at it yet
+    a = await p.ask(decide(1), 20)
+    assert a.status == "ok" and a.reply.say == "Real." and a.received >= a.dispatched
+    assert [json.loads(d)["say"] for d in a.discarded] == ["Early."]
+
+
 async def test_say_is_checked_as_sent(start):
     p = await start(py("print(json.dumps({'decision': n, 'frames': [[]] * 12, 'say': 'Block.\\r'}))"))
     a = await p.ask(decide(1), 20)

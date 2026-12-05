@@ -181,6 +181,7 @@ class PlayerProcess:
         self._wake_pending = False
         self._dropped = 0
         self._current: int | None = None
+        self._dispatched = 0.0  # monotonic dispatch time of the current decision
         self._pending: asyncio.Future | None = None
         self._discarded: list[str] = []
         self._exit_reason: str | None = None
@@ -241,9 +242,9 @@ class PlayerProcess:
         if not self.alive:
             return self._answer("down", None, None, self.exit_reason or "not_running", 0.0, t0, None)
         decision = message["decision"]
+        dispatched = time.monotonic()  # taken before the decision is pending: any line read earlier is stale
         pending = self._loop.create_future()
-        self._current, self._pending = decision, pending
-        dispatched = time.monotonic()
+        self._dispatched, self._current, self._pending = dispatched, decision, pending
         deadline = dispatched + timeout_s  # the loop's clock is time.monotonic()
         got = None
         try:
@@ -264,6 +265,9 @@ class PlayerProcess:
         if got is None:
             return self._answer("late", None, None, None, timeout_s, dispatched, None)
         text, parsed, problem, received = got
+        if received < dispatched:  # cannot answer a message it had not been sent (_on_line already drops these)
+            self._discard(text if text is not None else "<line too long>")
+            return self._answer("late", None, None, None, timeout_s, dispatched, None)
         if received > deadline:  # received after the deadline: late, and the line is logged and ignored
             self._discard(text if text is not None else "<line too long>")
             return self._answer("late", None, None, None, timeout_s, dispatched, None)
@@ -460,8 +464,8 @@ class PlayerProcess:
                 parsed = json.loads(text) if problem is None else _NOT_JSON
             except ValueError:
                 parsed = _NOT_JSON
-        if self._pending is None or self._pending.done():
-            self._discard(text if text is not None else "<line too long>")
+        if self._pending is None or self._pending.done() or received < self._dispatched:
+            self._discard(text if text is not None else "<line too long>")  # nothing waits, or read before dispatch
             return
         n = parsed.get("decision") if isinstance(parsed, dict) else None
         if _is_int(n) and n < self._current:  # a reply to an expired request
