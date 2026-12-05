@@ -31,7 +31,7 @@ dir = "players/chatgpt"
 
 [screen]
 host = "127.0.0.1"
-port = 8765
+port = 8777
 
 [video]
 width = 1920
