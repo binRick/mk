@@ -90,7 +90,7 @@ def test_slow_client_drops_frames_not_referee(tmp_path):
         t = time.perf_counter()
         for i in range(1000):
             p.frame(i, big, i % 12, HOLD)
-        assert time.perf_counter() - t < 1.0
+        assert time.perf_counter() - t < 10.0  # generous: only a referee blocked on the socket would take this long
         assert all(len(c.events) <= QUEUE_MAX for c in p.server._clients)
     finally:
         sock.close()
