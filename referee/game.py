@@ -205,9 +205,15 @@ class _Game:
                     for s, a in r["answers"].items():  # the failure streaks still count after a resume
                         self.failures[s] = 0 if a["status"] == "ok" else self.failures[s] + 1
                     self._reset_streaks(resets.get(r["decision"], ()))
+            lost_pause = [s for s in SIDES if self.failures[s] >= self.cfg.down_after_failures]
             self.emu.load_state(state)
             self.cap_from = self.emu.frame_count  # a resume gets a fresh MAX_GAME_FRAMES budget
             self.tape = TapeWriter(self.dir, reader.meta)
+            if lost_pause:  # the referee stopped between a 10th failure and its pause: the pause is owed, write it
+                reason = "; ".join(f"{s} down: {self.failures[s]} failed answers in a row" for s in lost_pause)
+                self.tape.append({"type": "pause", "reason": reason, "player": ",".join(lost_pause),
+                                  "decision": self.d, "at_decision": self.d, "recovered": True})
+                self._reset_streaks(lost_pause)
             # Anything after the last completed decision (a skip, a pause) is void: the game goes on from its state.
             self.tape.append({"type": "rollback", "to_decision": self.d, "reason": "resume"})
             self.attempt = 1 + sum(r["type"] == "resume" for r in reader._raw_records()) + 1
@@ -262,7 +268,7 @@ class _Game:
                 self._show("skipped", self.emu.frame_count, self.emu.frame_png())
             phase = read_facts(self.emu.ram()).phase
             self._see_phase(phase)
-            if accepts_input(phase) or phase == Phase.GAME_OVER:
+            if accepts_input(phase) or phase == Phase.GAME_OVER or self._at_cap():
                 break
         self.tape.append({"type": "skip", "frame_start": frame_start, "frames": len(hashes), "frame_hashes": hashes})
 
@@ -283,6 +289,10 @@ class _Game:
         for s, a in answers.items():
             self.failures[s] = 0 if a.status == "ok" else self.failures[s] + 1
         down = {s: f"{s} down: {a.error}" for s, a in answers.items() if a.status == "down"}
+        # A side can answer and then exit or close its output while the other is still answering: the decision
+        # closes only now, so that side is down while it was being asked.
+        for s, reason in (await self._lost()).items():
+            down.setdefault(s, reason)
         if down:  # this decision is void (its frames never run); every completed one stands
             return self._down(d, down, answers)
         self._show("answered", d, answers)
@@ -294,8 +304,8 @@ class _Game:
             if self.screen:
                 holding = {s: set(applied[s][i]) for s in SIDES}
                 self._show("frame", self.emu.frame_count, self.emu.frame_png(), i, holding)
-            if read_facts(self.emu.ram()).phase == Phase.GAME_OVER:
-                break  # the ROM ended the game on this frame: the rest of the block is never run
+            if read_facts(self.emu.ram()).phase == Phase.GAME_OVER or self._at_cap():
+                break  # the ROM ended the game on this frame, or the frame cap is reached: the rest never runs
         applied = {s: b[: len(hashes)] for s, b in applied.items()}
         self.tape.write_state(d, self.emu.save_state())  # before the record, so a record never lacks its state
         self.tape.append({
@@ -307,9 +317,13 @@ class _Game:
         self.d = d
         out = {s: f"{s} down: {self.failures[s]} failed answers in a row" for s in SIDES
                if self.failures[s] >= self.cfg.down_after_failures}
-        if out:  # the failing decision stands; the match pauses after it
+        if out:  # the failing decision stands; the match pauses after it (on resume, from the streaks if need be)
             return self._down(d, out)
         return None
+
+    def _at_cap(self) -> bool:
+        """This attempt has run MAX_GAME_FRAMES frames: no more run, and unless the game is over it is stuck."""
+        return self.emu.frame_count - self.cap_from >= MAX_GAME_FRAMES
 
     def _reset_streaks(self, sides) -> None:
         for s in sides:

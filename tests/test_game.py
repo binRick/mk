@@ -245,6 +245,8 @@ async def test_stuck_game_pauses(emu, cfg, tmp_path, monkeypatch):
     r = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path)
     assert r.status == "paused" and r.paused_reason == "stuck" and r.paused_player is None
     assert records(tmp_path)[-1] == {"type": "pause", "reason": "stuck", "player": None}
+    ran = sum(len(x["frame_hashes"]) for x in TapeReader(tmp_path).effective_records() if "frame_hashes" in x)
+    assert ran == 400  # exactly the cap: a block or skip that reaches it stops on that frame
 
 
 async def test_exit_after_the_last_answer_is_down_before_scoring(emu, cfg, tmp_path):
@@ -254,10 +256,41 @@ async def test_exit_after_the_last_answer_is_down_before_scoring(emu, cfg, tmp_p
     last = first.decisions
     r = await run_game(emu, spec("dummy:idle", f"dummy:quit:{last}", cfg), cfg, tmp_path / "b")
     assert r.status == "paused" and r.paused_player == "P2" and "exit:0" in r.paused_reason
-    assert records(tmp_path / "b")[-1]["at_decision"] == last and r.decisions == last
+    # P2 exits right after its last answer: if that is before the decision closes, the decision is void
+    assert records(tmp_path / "b")[-1]["at_decision"] == r.decisions and r.decisions in (last - 1, last)
     assert TapeReader(tmp_path / "b").result() is None
     again = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path / "b", resume=True)
     assert again.status == "complete" and again.winner is None and again.decisions == last
+
+
+async def test_exit_after_answering_while_the_other_side_thinks_voids_the_decision(emu, cfg, tmp_path):
+    """P1 answers decision 3 and exits; P2 answers a second later. The decision closes only when both have answered,
+    so P1 was down while it was being asked: decision 3 is void for both, and its frames never run."""
+    r = await run_game(emu, spec("dummy:quit:3", "dummy:slow:1", cfg), cfg, tmp_path)
+    assert r.status == "paused" and r.paused_player == "P1" and "exit:0" in r.paused_reason and r.decisions == 2
+    pause = records(tmp_path)[-1]
+    assert (pause["decision"], pause["at_decision"]) == (3, 2) and pause["answers"]["P1"]["status"] == "ok"
+    assert [d["decision"] for d in effective_decisions(tmp_path)] == [1, 2]
+    assert not (tmp_path / "frames" / "000003.png").exists()
+
+
+async def test_a_lost_tenth_failure_pause_is_written_on_resume(emu, cfg, tmp_path):
+    """The referee stops between recording the 4th failed decision (down after 4) and its pause. On resume the pause
+    is reconstructed from the streaks: P2's count starts again, P1's goes on from the decisions kept."""
+    four = dataclasses.replace(cfg, down_after_failures=4)
+    r = await run_game(emu, spec("dummy:idle", "dummy:broken", four), four, tmp_path)
+    assert r.decisions == 4 and r.paused_player == "P2"
+    kept = []
+    for x in records(tmp_path)[:-1]:  # drop the pause, as if the referee had crashed before writing it
+        if x["type"] == "decision" and x["decision"] in (3, 4):
+            x["answers"]["P1"]["status"] = "late"  # P1 two failures into its own run
+        kept.append(json.dumps(x) + "\n")
+    (tmp_path / "records.jsonl").write_text("".join(kept))
+    r = await run_game(emu, spec("dummy:idle", "dummy:broken", four), four, tmp_path, resume=True)
+    recovered = [x for x in of_type(tmp_path, "pause") if x.get("recovered")]
+    assert len(recovered) == 1 and recovered[0]["player"] == "P2" and recovered[0]["at_decision"] == 4
+    assert of_type(tmp_path, "resume")[-1]["failures"] == {"P1": 2, "P2": 0}
+    assert r.paused_player == "P2" and r.decisions == 8  # P2 was not down again at once
 
 
 async def test_resume_keeps_the_failure_streak(emu, cfg, tmp_path):

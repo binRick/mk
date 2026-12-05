@@ -229,10 +229,15 @@ When a player is down, the referee pauses the whole match and says which player 
 failures: every completed decision stands, late and broken ones included. For 10 failures in a row, the 10th
 decision is completed (its frames run, with no buttons for the failing side) and the pause comes after it. When a
 player is found down while a decision is being asked (it exits, closes its output, cannot be written to or sends an
-`error` signal), that decision is not completed: its frames never run and it is void, for both sides.
+`error` signal), that decision is not completed: its frames never run and it is void, for both sides. A decision is
+being asked from the moment its messages are sent until both sides have answered (or run out of time), so a player
+that answers and then exits while the other side is still answering voids that decision too.
 
-The referee also pauses the match when a game is stuck (30000 frames, about 8 minutes of game time, in one attempt
-without the game ending), and a match stopped by a referee crash or by the operator is paused where it stopped. A
+The referee also pauses the match when a game is stuck: at most 30000 frames (about 8 minutes of game time) run in
+one attempt. The frame that reaches 30000 is the last one run, even in the middle of a decision's 12 frames or of a
+stretch the referee runs ahead; that decision is completed with the frames that ran. If the game ended on or before
+that frame, it is scored; otherwise the match pauses as stuck. A match stopped by a referee crash or by the operator
+is paused where it stopped. A
 pause of either kind is resumed like one for a down player.
 
 On resume, the players are started again and the game goes on from exactly the state after the last completed
