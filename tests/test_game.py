@@ -110,9 +110,10 @@ def test_tape_is_replayable_shape(completed_game, cfg):
     _, game_dir = completed_game
     decisions = effective_decisions(game_dir)
     assert [d["decision"] for d in decisions] == list(range(1, len(decisions) + 1))
-    for d in decisions:
-        assert len(d["frame_hashes"]) == cfg.frames_per_decision
-        assert all(len(d["applied"][s]) == cfg.frames_per_decision for s in ("P1", "P2"))
+    for d in decisions:  # the last block stops on the frame the ROM ends the game
+        n = cfg.frames_per_decision if d is not decisions[-1] else len(d["frame_hashes"])
+        assert 1 <= n <= cfg.frames_per_decision and len(d["frame_hashes"]) == n
+        assert all(len(d["applied"][s]) == n for s in ("P1", "P2"))
         assert all(a["status"] == "ok" for a in d["answers"].values())
         png = (game_dir / d["screenshot"]).read_bytes()
         assert hashlib.sha1(png).hexdigest() == d["screenshot_sha1"]
@@ -321,6 +322,33 @@ async def test_resumed_stuck_game_gets_a_fresh_frame_budget(emu, cfg, tmp_path, 
     monkeypatch.setattr(game_mod, "MAX_GAME_FRAMES", 30000)
     done = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path, resume=True)
     assert done.status == "complete" and done.winner is None  # the tied time-out, reached across the resumes
+
+
+@pytest.mark.parametrize("chars", [("scorpion", "subzero"), ("subzero", "scorpion")])
+async def test_the_last_block_stops_on_the_frame_the_rom_ends_the_game(emu, cfg, tmp_path, chars):
+    """Idle vs idle: the tied time-out. The final decision's block is cut at the first frame the ROM shows the game
+    ended; the tape records only the frames that ran, and a replay matches it."""
+    from referee.facts import Phase, read_facts
+    from replay.rerun import verify
+
+    r = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg, chars), cfg, tmp_path)
+    assert r.status == "complete" and r.winner is None
+    last = effective_decisions(tmp_path)[-1]
+    n = len(last["frame_hashes"])
+    assert n < cfg.frames_per_decision and all(len(last["applied"][s]) == n for s in ("P1", "P2"))
+    tape = TapeReader(tmp_path)
+    emu.load_state(tape.start_state())
+    phases = []
+    for x in tape.effective_records():
+        if x["type"] == "skip":
+            for _ in range(x["frames"]):
+                emu.step((), ())
+        elif x["type"] == "decision":
+            for a, b in zip(x["applied"]["P1"], x["applied"]["P2"]):
+                emu.step(a, b)
+                phases.append(read_facts(emu.ram()).phase)
+    assert phases[-1] == Phase.GAME_OVER and Phase.GAME_OVER not in phases[:-1]
+    assert verify(tmp_path, cfg, emu).ok
 
 
 async def test_a_start_failure_on_resume_pauses_like_a_down_in_play(emu, cfg, tmp_path):

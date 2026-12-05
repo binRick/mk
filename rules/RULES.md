@@ -36,7 +36,8 @@ Every 12 frames while the game accepts input, the referee does this:
    whole reply line (up to and including its line feed). Both moments are taken on a monotonic clock, separately for
    each side, so one side's output never changes the other side's time.
 4. Checks each reply (section 6). A valid reply is applied. A late or broken one becomes 12 frames of no buttons.
-5. Runs 12 frames, feeding each player's buttons frame by frame. Everything is logged.
+5. Runs 12 frames, feeding each player's buttons frame by frame. Everything is logged. If the game ends on one of
+   those frames (section 2, "The clock"), the rest of the 12 frames are not run.
 
 While the game ignores input (round intros, victory poses, transitions) the referee runs ahead without asking.
 During "FINISH HIM" it keeps asking, because input matters then.

@@ -148,7 +148,7 @@ def test_rules_publish_the_sign_off_round():
         "never signal down, exit or close its output on purpose", "only when the CLI has actually reported",
         "30000 frames", "referee crash",
         "timed by its line feed", "`NaN`, `Infinity` and `-Infinity` are not JSON", "always judged",
-        "cannot write a `decide` message", "down at once",
+        "cannot write a `decide` message", "down at once", "the rest of the 12 frames are not run",
         "`set` is 3", "`game` is N for `decider-N`", "wherever it stands",
     ]:
         assert s in flat, s

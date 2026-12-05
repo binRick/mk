@@ -294,6 +294,9 @@ class _Game:
             if self.screen:
                 holding = {s: set(applied[s][i]) for s in SIDES}
                 self._show("frame", self.emu.frame_count, self.emu.frame_png(), i, holding)
+            if read_facts(self.emu.ram()).phase == Phase.GAME_OVER:
+                break  # the ROM ended the game on this frame: the rest of the block is never run
+        applied = {s: b[: len(hashes)] for s, b in applied.items()}
         self.tape.write_state(d, self.emu.save_state())  # before the record, so a record never lacks its state
         self.tape.append({
             "type": "decision", "decision": d, "attempt": self.attempt, "round": self.round_no, "frame_start": frame_start, "facts": f.to_json(),
