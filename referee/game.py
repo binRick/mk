@@ -19,7 +19,7 @@ from referee.tape import TapeReader, TapeWriter, shots_dir
 
 SIDES = ("P1", "P2")
 MAX_SKIP_FRAMES = 600  # most frames in one skip record
-MAX_GAME_FRAMES = 30000  # a game that runs this long without ending pauses as "stuck"
+MAX_GAME_FRAMES = 30000  # an attempt (a game, or its part after a resume) this long without ending pauses as "stuck"
 SCORING_SETTLE_S = 0.2  # before a game is scored, time for a player's exit to be noticed
 
 log = logging.getLogger(__name__)
@@ -149,7 +149,7 @@ class _Game:
         self.d = 0  # last completed decision
         self.attempt = 1  # 1, then one more for each resume (after a pause, a down or a crash of the referee)
         self.retained = 0  # the last decision kept from earlier attempts: later decision numbers were voided
-        self.first_frame = 0  # frame_count of the start state
+        self.cap_from = 0  # frame_count where this attempt began: the stuck cap counts from here
         self.tape: TapeWriter | None = None
         self.real_time_ms = 0  # REAL TIME this game had before a resume
         self.players: dict[str, PlayerProcess] = {}
@@ -197,9 +197,8 @@ class _Game:
                     self.round_no = r.get("round", len(self.rounds.won) + 1)
                     for s, a in r["answers"].items():  # the failure streaks still count after a resume
                         self.failures[s] = 0 if a["status"] == "ok" else self.failures[s] + 1
-            self.emu.load_state(reader.start_state())
-            self.first_frame = self.emu.frame_count
             self.emu.load_state(state)
+            self.cap_from = self.emu.frame_count  # a resume gets a fresh MAX_GAME_FRAMES budget
             self.tape = TapeWriter(self.dir, reader.meta)
             # Anything after the last completed decision (a skip, a pause) is void: the game goes on from its state.
             self.tape.append({"type": "rollback", "to_decision": self.d, "reason": "resume"})
@@ -215,7 +214,7 @@ class _Game:
         self.tape = TapeWriter(self.dir, _meta(self.spec, self.cfg, self.emu), start_state=start)
         self._void_shots(0)  # a shots folder left by an older match of the same name
         self.emu.load_state(start)
-        self.first_frame = self.emu.frame_count
+        self.cap_from = self.emu.frame_count
 
     async def _loop(self) -> GameResult:
         while True:
@@ -228,7 +227,7 @@ class _Game:
             self._see_phase(f.phase)
             if f.phase == Phase.GAME_OVER:
                 return await self._finish()
-            if self.emu.frame_count - self.first_frame >= MAX_GAME_FRAMES:
+            if self.emu.frame_count - self.cap_from >= MAX_GAME_FRAMES:
                 return self._pause("stuck", None)
             if not accepts_input(f.phase):
                 self._skip()

@@ -301,6 +301,18 @@ async def test_shots_root_is_readable_and_the_tape_is_private(emu, cfg, tmp_path
     assert not (tmp_path / "finals-x" / "set1-game1.shots").exists()
 
 
+async def test_resumed_stuck_game_gets_a_fresh_frame_budget(emu, cfg, tmp_path, monkeypatch):
+    monkeypatch.setattr(game_mod, "MAX_GAME_FRAMES", 400)
+    first = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path)
+    assert first.paused_reason == "stuck" and first.decisions > 0
+    again = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path, resume=True)
+    assert again.paused_reason == "stuck"
+    assert again.decisions >= first.decisions + 400 // cfg.frames_per_decision - 1  # not paused again at once
+    monkeypatch.setattr(game_mod, "MAX_GAME_FRAMES", 30000)
+    done = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path, resume=True)
+    assert done.status == "complete" and done.winner is None  # the tied time-out, reached across the resumes
+
+
 class RecordingScreen:
     def __init__(self):
         self.calls = []
