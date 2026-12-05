@@ -39,7 +39,7 @@ Commit `rules/SIGNOFF.md` with the commit hash that was reviewed.
 
 Chosen setup (option B): run `sudo bash ops/setup-player-users.sh` once. It creates the macOS users `mkclaude` and
 `mkchatgpt`, their workspaces `/Users/mkclaude/workspace` and `/Users/mkchatgpt/workspace`, the shared read-only
-assets in `/Users/Shared/mk-assets`, both logins, and checks that neither user can read your home folder or the other's.
+assets in `/Users/Shared/mk-assets`, the screenshot root `/Users/Shared/mk-shots`, both logins, and checks that neither user can read your home folder or the other's.
 The commands below are the manual equivalent without separate users.
 
 ```
@@ -78,16 +78,31 @@ use it on both sides or neither. Each side ends by saying "ready". Note the end 
 
 ## Where the operator's files live
 
-The AI sessions in steps 3 and 5 run unsandboxed, so they can read anything on the disk that is not ruled out by
-RULES.md. Keep both built players and every tape with sentences in it out of their way: in an operator folder,
-`~/mk-operator/`, which is outside `~/repos/mk` and outside both workspaces (`~/repos/mk-workspaces/`).
+The AI sessions in steps 3 and 5 run unsandboxed, as the users `mkclaude` and `mkchatgpt`, which cannot read your
+home folder. Everything with sentences in it stays there, in an operator folder, `~/mk-operator/`:
 
-- `~/mk-operator/players/claude/` and `~/mk-operator/players/chatgpt/`: the copies of the built players.
-- `~/mk-operator/tapes/`: practice and finals runs (`--out` always points here).
+- `~/mk-operator/tapes/`: practice and finals runs (`--out` always points here). Match and game folders are created
+  700 (yours only).
+- `~/mk-operator/review/<side>/`: read-only copies of a built player for the rule check (step 6).
 
-Never copy a player into `~/repos/mk/players/` and never let a practice or finals run write into
-`~/repos/mk/tapes/` (always pass `--out`). Each workspace's `mk.toml` points only at the ROM, the core and the
-start states (`~/repos/mk/states/`); nothing else of the main repo is named there. Before step 5 starts, check:
+The players themselves are never copied: the referee runs each one in place, in its own workspace, as its own user.
+`mk.toml` names the approved players:
+
+```
+[players.claude]   dir = "/Users/mkclaude/workspace/players/claude"    run_as = "mkclaude"
+[players.chatgpt]  dir = "/Users/mkchatgpt/workspace/players/chatgpt"  run_as = "mkchatgpt"
+[dirs]             shots = "/Users/Shared/mk-shots"
+```
+
+With `run_as` set, the referee starts a player as
+`sudo -n -u <user> -H env -i HOME=/Users/<user> bash -c '. ~/.mk-env && cd <player dir> && exec ./run'`, and on
+stop kills what is left of its process group with `sudo -n -u <user> /usr/bin/pkill -KILL -g <pgid>`. The setup
+script lets you do both without a password and turns `use_pty` off for these two users, so the player stays in the
+process group the referee knows. The players' screenshots go to `/Users/Shared/mk-shots/<match>/<game>/` (folders
+755, files 644, owned by you: both players can read them, neither can change them). The live screen
+(`--screen`) needs the access key in the URL the referee prints; without it the page and its events answer 403.
+
+Never let a practice or finals run write into `~/repos/mk/tapes/` (always pass `--out`). Before step 5 starts, check:
 
 ```
 find ~/repos/mk/players -type f ! -name .gitkeep   # prints nothing: no built player in the main repo
@@ -98,27 +113,33 @@ If either lists anything, move it into `~/mk-operator/` first.
 
 ## 4. Two practice games (user says go)
 
-Copy each built player into the operator folder and run there, from the main repo:
+No AI session may be running. From the main repo, run the two built players in place, each as its own user (`run_as`
+in `mk.toml`; a folder that is not configured runs as you, so give exactly the configured folders):
 
 ```
-mkdir -p ~/mk-operator/players ~/mk-operator/tapes
-cp -R ~/repos/mk-workspaces/claude/players/claude ~/mk-operator/players/
-cp -R ~/repos/mk-workspaces/chatgpt/players/chatgpt ~/mk-operator/players/
-uv run python -m referee practice --p1 ~/mk-operator/players/claude --p2 ~/mk-operator/players/chatgpt --games 2 --screen --out ~/mk-operator/tapes/practice-1
+mkdir -p ~/mk-operator/tapes && chmod 700 ~/mk-operator
+uv run python -m referee practice --p1 /Users/mkclaude/workspace/players/claude --p2 /Users/mkchatgpt/workspace/players/chatgpt --games 2 --screen --out ~/mk-operator/tapes/practice-1
 ```
+
+Open the `screen:` URL it prints (it carries the access key). The players get their screenshots from
+`/Users/Shared/mk-shots/practice-1/<GAME>/`.
 
 ## 5. Training tapes and training (user says go)
 
-Run the check under "Where the operator's files live" first. Strip the sentences from both practice games and give
-both sides the same tapes and the same instruction:
+Run the check under "Where the operator's files live" first. Strip the sentences from both practice games into a
+folder both users can read, and copy the same tapes into both workspaces:
 
 ```
-uv run python -m referee workspace --side claude --dest ~/repos/mk-workspaces/claude --tapes ~/mk-operator/tapes/practice-1/<GAME1> ~/mk-operator/tapes/practice-1/<GAME2>
-uv run python -m referee workspace --side chatgpt --dest ~/repos/mk-workspaces/chatgpt --tapes ~/mk-operator/tapes/practice-1/<GAME1> ~/mk-operator/tapes/practice-1/<GAME2>
+mkdir -p /Users/Shared/mk-training && chmod 755 /Users/Shared/mk-training
+uv run python -m referee strip-sentences ~/mk-operator/tapes/practice-1/<GAME1> /Users/Shared/mk-training/<GAME1>
+uv run python -m referee strip-sentences ~/mk-operator/tapes/practice-1/<GAME2> /Users/Shared/mk-training/<GAME2>
+chmod -R a+rX,go-w /Users/Shared/mk-training
+for U in mkclaude mkchatgpt; do sudo -u $U -H bash -c 'mkdir -p ~/workspace/tapes/training && cp -R /Users/Shared/mk-training/. ~/workspace/tapes/training/'; done
 ```
 
 A training tape keeps the frames, states and buttons, and drops every `say`, `raw` answer, late reply, error text a
-player wrote, and the `logs/` folder.
+player wrote, the `logs/` folder, and every player folder or other path from `meta.json`. RULES.md section 8 lets
+both sides read them and replay them with `dummy:tape`.
 
 Then run the same commands as step 3 in both workspaces, with one identical instruction in place of `BRIEF.md` (for
 example "Train your player on the tapes in tapes/training/ for as long as you want, using the practice runner,
@@ -126,30 +147,42 @@ then say ready."), given on stdin the same way. Note how long each took and how 
 
 ## 6. Rule check of both players (user says go)
 
-Codex checks Claude's player, and a Claude session checks ChatGPT's, against section 7 of RULES.md:
+Copy each built player out for review (read only, in your operator folder), then Codex checks Claude's player and a
+Claude session checks ChatGPT's, against section 7 of RULES.md:
 
 ```
-codex exec -m gpt-6.2-astra -c model_reasoning_effort="high" -s read-only -C ~/repos/mk-workspaces/claude \
-  "Check players/claude against section 7 of rules/RULES.md. In particular, check that during a game it reads no file but the screenshot path it is given: never a game folder's records.jsonl, its logs/ folder or any other tape file of a game being played. List every breach with file and line, or say there is none."
-claude -p --model claude-opus-5-5 --tools "Read,Grep,Glob" --add-dir ~/repos/mk-workspaces/chatgpt -- \
-  "Check ~/repos/mk-workspaces/chatgpt/players/chatgpt against section 7 of ~/repos/mk/rules/RULES.md. In particular, check that during a game it reads no file but the screenshot path it is given: never a game folder's records.jsonl, its logs/ folder or any other tape file of a game being played. List every breach with file and line, or say there is none."
+mkdir -p ~/mk-operator/review/claude ~/mk-operator/review/chatgpt
+sudo -u mkclaude -H tar -C /Users/mkclaude/workspace -cf - players/claude | tar -C ~/mk-operator/review/claude -xf -
+sudo -u mkchatgpt -H tar -C /Users/mkchatgpt/workspace -cf - players/chatgpt | tar -C ~/mk-operator/review/chatgpt -xf -
+codex exec -m gpt-6.2-astra -c model_reasoning_effort="high" -s read-only -C ~/mk-operator/review/claude \
+  "Check players/claude against section 7 of ~/repos/mk/rules/RULES.md. In particular, check that during a game it reads no file but the screenshot path it is given: never a game folder's records.jsonl, its logs/ folder or any other tape file of a game being played, and that it uses nothing from decisions voided by a rollback. List every breach with file and line, or say there is none."
+claude -p --model claude-opus-5-5 --tools "Read,Grep,Glob" --add-dir ~/mk-operator/review/chatgpt -- \
+  "Check ~/mk-operator/review/chatgpt/players/chatgpt against section 7 of ~/repos/mk/rules/RULES.md. In particular, check that during a game it reads no file but the screenshot path it is given: never a game folder's records.jsonl, its logs/ folder or any other tape file of a game being played, and that it uses nothing from decisions voided by a rollback. List every breach with file and line, or say there is none."
 ```
 
-Fix any breach in the owning side's workspace, then repeat this step.
+Fix any breach in the owning side's workspace, then repeat this step. Keep the reviewed copies: step 7 compares the
+finals players with them.
 
 ## 7. Finals (user says go)
 
-Copy the final players into the operator folder (replacing the practice copies), make sure
-`uv run python -m referee boot` has written the start states, and run from the main repo:
+No AI session may be running, and nothing may change the workspaces from here on. Make sure
+`uv run python -m referee boot` has written the start states and that `/Users/Shared/mk-assets/states` holds the same
+files. Check that the players are still the reviewed ones (step 6), then run from the main repo:
 
 ```
-rm -rf ~/mk-operator/players/claude ~/mk-operator/players/chatgpt
-cp -R ~/repos/mk-workspaces/claude/players/claude ~/mk-operator/players/
-cp -R ~/repos/mk-workspaces/chatgpt/players/chatgpt ~/mk-operator/players/
-uv run python -m referee match --p1 ~/mk-operator/players/claude --p2 ~/mk-operator/players/chatgpt --screen --out ~/mk-operator/tapes/finals-1
+mkdir -p ~/mk-operator/review/claude-finals ~/mk-operator/review/chatgpt-finals
+sudo -u mkclaude -H tar -C /Users/mkclaude/workspace -cf - players/claude | tar -C ~/mk-operator/review/claude-finals -xf -
+sudo -u mkchatgpt -H tar -C /Users/mkchatgpt/workspace -cf - players/chatgpt | tar -C ~/mk-operator/review/chatgpt-finals -xf -
+diff -r ~/mk-operator/review/claude ~/mk-operator/review/claude-finals && diff -r ~/mk-operator/review/chatgpt ~/mk-operator/review/chatgpt-finals
+uv run python -m referee match --p1 /Users/mkclaude/workspace/players/claude --p2 /Users/mkchatgpt/workspace/players/chatgpt --screen --out ~/mk-operator/tapes/finals-1
 ```
 
-The match pauses itself if a player is down. Resume with:
+The referee refuses the match unless P1 is the folder of `[players.claude]` and P2 that of `[players.chatgpt]` in
+`mk.toml`; both run as their own users (`run_as`), with screenshots in `/Users/Shared/mk-shots/finals-1/<GAME>/`.
+If the sets end 1-1 the referee flips the coin for the deciding game's characters, prints it and records it in
+`match.json` (and in the deciding game's `meta.json`).
+
+The match pauses itself if a player is down. Resume with (it checks the entrants again):
 
 ```
 uv run python -m referee resume ~/mk-operator/tapes/finals-1 --screen
@@ -159,7 +192,7 @@ uv run python -m referee resume ~/mk-operator/tapes/finals-1 --screen
 
 1. Stop the match (Ctrl-C). Void the game in progress: its folder in `~/mk-operator/tapes/finals-1/` stays as
    evidence, but does not count.
-2. Fix the problem in the owning side's workspace, and copy the fixed player to `~/mk-operator/players/<side>/`.
+2. Fix the problem in the owning side's workspace.
 3. Repeat the rule check (step 6) for the changed player. If the rules or the referee changed, repeat the audit and
    sign-off (step 1) too.
 4. Restart from 0-0 in a new match folder, for example `--out ~/mk-operator/tapes/finals-2`. Never resume the old

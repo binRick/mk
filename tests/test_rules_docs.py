@@ -56,7 +56,44 @@ def test_runbook_keeps_players_and_tapes_out_of_the_repo():
             assert "tapes/" not in l.replace("~/mk-operator/tapes/", ""), l
         if l.startswith("cp "):
             assert l.split()[-1].startswith("~/mk-operator/"), l
-    assert "outside `~/repos/mk` and outside both workspaces" in runbook
+        if "strip-sentences" in l:  # from the operator's tapes into the shared, sentence-free training folder
+            src, dst = l.split()[-2:]
+            assert src.startswith("~/mk-operator/tapes/") and dst.startswith("/Users/Shared/mk-training/"), l
+    assert "which cannot read your\nhome folder" in runbook and "`~/mk-operator/`" in runbook
+
+
+def test_runbook_runs_the_approved_players_as_their_own_users():
+    from referee.config import load_config
+
+    runbook = (REPO / "rules" / "RUNBOOK.md").read_text()
+    cfg = load_config()
+    runs = [l for l in runbook.splitlines() if "-m referee practice" in l or "-m referee match" in l]
+    for l in runs:  # steps 4 and 7 give exactly the folders mk.toml approves (and runs as run_as)
+        assert f"--p1 {cfg.players['claude'].dir} --p2 {cfg.players['chatgpt'].dir}" in l, l
+    assert cfg.players["claude"].run_as == "mkclaude" and cfg.players["chatgpt"].run_as == "mkchatgpt"
+    assert "/Users/Shared/mk-shots" in runbook and "run_as" in runbook
+    script = (REPO / "ops" / "setup-player-users.sh").read_text()
+    assert "SHOTS=/Users/Shared/mk-shots" in script and "!use_pty" in script and "start_states" in script
+
+
+def test_rules_publish_the_audit_fixes():
+    for s in [
+        "65536 bytes",  # wire size
+        "LINE SEPARATOR (U+2028)", "categories Pe, Pi and Pf",  # line breaks and closing punctuation
+        "nothing is trimmed first",
+        "monotonic clock",  # timing
+        "lower than the current one", "higher `decision`",  # which line answers
+        "closes its standard output", "after its last answer",  # process loss
+        "`bye` without `game_over`",
+        "starts again from 0 at each new game",  # streaks
+        "`last_retained_decision`", "screenshots of voided decisions are deleted",  # rollback
+        "coin flip", "Claude stays P1 and ChatGPT stays P2", "`decider-2`",  # decider
+        "both fighters at full health",  # tied clock
+        "--p1-char subzero --p2-char scorpion", "no mirror matches",  # practice pairings
+        "`dummy:tape:tapes/training/<GAME>:<P1|P2>`",  # training tapes allowed
+    ]:
+        assert s in RULES, s
+    assert "with set 1's characters" not in RULES  # the old fixed decider rule is gone
 
 
 def test_rules_name_the_tape_files_players_must_not_read():

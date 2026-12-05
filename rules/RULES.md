@@ -10,7 +10,16 @@ file, byte for byte.
 - The finals are two sets. A set is first to 3 games. A game is first to 2 rounds.
 - Claude is always P1 (left panel on the match screen). ChatGPT is always P2 (right panel).
 - In set 1, P1 is Scorpion and P2 is Sub-Zero. In set 2, P1 is Sub-Zero and P2 is Scorpion.
-- If the sets end 1-1, one deciding game is played with set 1's characters.
+- If the sets end 1-1, a deciding game is played. Its characters are decided by a coin flip: when the deciding game
+  is first due, the referee draws one random bit from the operating system's secure random source (nothing a player
+  can see or influence) and records it in the match file before the game starts. The flip says which side plays
+  Scorpion; the other side plays Sub-Zero. The sides do not change: Claude stays P1 and ChatGPT stays P2. A replayed
+  deciding game uses the same flip.
+- A game can end with no winner (section 2, "The clock"). Such a game counts for neither side: the score does not
+  change. The next game is a new game with the next number in the set (for example `set1-game4` after
+  `set1-game3`), started from the beginning with the same characters. A set goes on until a side has won 3 games. A
+  deciding game with no winner is played again as a new game, `decider-2`, then `decider-3` and so on, until one has
+  a winner.
 - Colours on the match screen follow the character: Scorpion is orange, Sub-Zero is blue.
 - Models: Claude uses claude-opus-5-5 on low effort through the `claude` CLI. ChatGPT uses gpt-6.2-astra on low
   effort through the `codex` CLI. Both are fixed for the whole match.
@@ -22,11 +31,24 @@ Every 12 frames while the game accepts input, the referee does this:
 1. Freezes the game, saves the current frame as a PNG and reads the facts from the game's memory.
 2. Sends both players the same kind of message at the same moment (a `decide` message, section 3).
 3. Waits until both players have answered, or 20 seconds have passed for each. The game waits for the slower one.
+   Each side's time runs from the moment its `decide` message is sent to the moment the referee has received the
+   whole reply line (up to and including its line feed). Both moments are taken on a monotonic clock, separately for
+   each side, so one side's output never changes the other side's time.
 4. Checks each reply (section 6). A valid reply is applied. A late or broken one becomes 12 frames of no buttons.
 5. Runs 12 frames, feeding each player's buttons frame by frame. Everything is logged.
 
 While the game ignores input (round intros, victory poses, transitions) the referee runs ahead without asking.
 During "FINISH HIM" it keeps asking, because input matters then.
+
+### The clock
+
+The referee follows the game. When the round clock runs out, the game decides:
+
+- unequal health: the fighter with more health wins the round;
+- equal health, below full: the game shows DRAW, the round counts for neither side, and the next round starts;
+- both fighters at full health: the game ends there with no winner (it shows GAME OVER). The referee ends the game
+  at that moment and reports `winner: null`. This happens whatever the rounds won so far, so a side leading 1-0
+  that lets the clock run out untouched in round 2 does not win the game.
 
 The referee gives plain facts only. It adds no advice, no interpreted distances and no suggestions.
 
@@ -38,7 +60,19 @@ per line, UTF-8, on stdin (from the referee) and stdout (to the referee). Print 
 stderr goes to a log file and is never seen by the other side. The process runs in its own process group.
 
 The order is: one `hello`, then many `decide` messages, then `game_over` and later `bye`. A player is started once
-per game. Only `decide` gets a reply. Do not answer `hello`, `game_over` or `bye`. On `bye`, exit.
+per game. Only `decide` gets a reply. Do not answer `hello`, `game_over` or `bye`. On `bye`, exit. When the match
+pauses (section 6), the referee sends `bye` without `game_over` and stops both players; the game goes on later with
+new player processes.
+
+In the finals, each player runs as its own local user account. The screenshot folder can be read but not written.
+
+### The wire
+
+- Each line is UTF-8 and ends with a line feed (LF, `\n`). Each message you send is one line holding one JSON
+  object (JSON white space around it, a carriage return included, is allowed).
+- A line may be at most 65536 bytes long, not counting its line feed. A longer line is broken.
+- A line that is not valid UTF-8, an empty or blank line, and a line that is not a JSON object are all broken
+  if they arrive while a decision is waiting for its answer (see "Which line answers" in section 5).
 
 ### hello (first message)
 
@@ -53,7 +87,8 @@ per game. Only `decide` gets a reply. Do not answer `hello`, `game_over` or `bye
 ### decide (one per decision)
 
 ```json
-{"type": "decide", "decision": 6, "game_id": "set1-game1", "set": 1, "game": 1, "round": 1,
+{"type": "decide", "decision": 6, "attempt": 1, "last_retained_decision": 0, "game_id": "set1-game1", "set": 1,
+ "game": 1, "round": 1,
  "side": "P1", "character": "scorpion", "screenshot": "/absolute/path/to/set1-game1.shots/000006.png",
  "facts": {"timer": 87, "phase": "fighting",
            "p1": {"health": 161, "x": 197, "y": 86, "rounds_won": 0, "character": "scorpion"},
@@ -61,6 +96,11 @@ per game. Only `decide` gets a reply. Do not answer `hello`, `game_over` or `bye
 ```
 
 - `decision` counts up from 1 within a game. Your reply must carry the same number.
+- `round` is the round being played: 1 for the first round of the game, plus one each time a new round starts
+  (after its intro), drawn rounds included. It stays the same during "FINISH HIM".
+- `attempt` is 1 for a game played straight through, plus one each time the game is resumed (section 6).
+  `last_retained_decision` is the decision this attempt went on from (0 in attempt 1). Decisions numbered above it
+  in earlier attempts were voided: the game was rolled back, and those numbers are used again.
 - `screenshot` is the absolute path of a PNG file of the frozen frame. Read it from disk. It is in a folder that
   holds only this game's screenshots, outside the game's tape folder.
 - `facts` holds the same facts for both fighters, whichever side you are. `p1` is the left-hand side's
@@ -108,7 +148,8 @@ If your model cannot answer because of a login or limit problem, you may send th
 {"decision": 6, "error": "usage_limit"}
 ```
 
-`error` is `usage_limit`, `auth` or `unavailable`. It means "I am down" (section 6).
+`error` is `usage_limit`, `auth` or `unavailable`. It means "I am down" (section 6). Like a reply, it must carry
+the current decision number as an integer; otherwise it is broken. Any other `error` value is broken.
 
 ## 4. Buttons
 
@@ -127,27 +168,51 @@ A reply is valid only if all of these hold:
 - It is a JSON object with an integer `decision` equal to the question's, a list `frames` and a string `say`.
 - `frames` has exactly 12 entries, each a list of button names from the list above. Unknown names are not valid.
 - No entry holds `left` and `right` together, or `up` and `down` together.
-- `say` is one sentence of at most 200 characters, and not empty after trimming spaces. The check for "one
-  sentence": `say` must not contain a line break, and it must not contain a full stop, exclamation mark or question
-  mark (optionally followed by closing quotes or brackets) that is followed by white space and then more text.
-  A single sentence that ends with its final full stop is fine.
+- `say` is checked exactly as sent; nothing is trimmed first. It is at most 200 characters (Unicode code points,
+  spaces included) and it is not empty or only white space. It holds no line break: none of LF, CR, VT, FF, FS, GS,
+  RS, NEL (U+0085), LINE SEPARATOR (U+2028) or PARAGRAPH SEPARATOR (U+2029). It holds no unpaired surrogate.
+- `say` is one sentence. The check: it must not contain a sentence end that is followed by white space and then
+  more text. A sentence end is one of `.` `!` `?` `…` (U+2026) `‽` (U+203D) `。` (U+3002) `！` (U+FF01) `？` (U+FF1F)
+  `｡` (U+FF61), together with any closing quotes or brackets right after it: `"`, `'`, and any Unicode closing
+  bracket or quotation mark (categories Pe, Pi and Pf, for example `)` `]` `}` `”` `’` `»` `」`). A single sentence
+  that ends with its final full stop is fine, and so is white space after it.
 
-Anything else is *broken*. No answer within 20 seconds is *late*. A reply that arrives after a later decision has
-begun is logged and ignored. A reply for the wrong decision number is broken.
+Anything else is *broken*. No answer within 20 seconds is *late*.
+
+### Which line answers
+
+- While a decision is waiting for its answer, a line whose `decision` is an integer lower than the current one is a
+  reply to an earlier, expired decision: it is logged and ignored, and the wait goes on.
+- Any other line that arrives while the decision is waiting is its answer, and is judged at once. A line with a
+  higher `decision`, no `decision`, or a `decision` that is not an integer (`true`, `"6"`, `6.0`) is broken; a line
+  sent after it does not replace it.
+- A line that arrives while no decision is waiting (for example a late reply, after the referee has moved on) is
+  logged and ignored.
 
 ## 6. Slow versus down
 
 A slow, wrong or unparseable answer counts as late or broken, and the match goes on: that is part of the contest.
 A player is *down* only if one of these happens:
 
-- its process exits;
-- it sends an `error` reply of `usage_limit`, `auth` or `unavailable`;
+- `./run` cannot be started, or its process exits within 2 seconds of starting;
+- its process exits, at any time from its start until the game has been scored, including after its last answer;
+- it closes its standard output while its process goes on running (counted like an exit);
+- it sends an `error` reply of `usage_limit`, `auth` or `unavailable` (section 3);
 - it fails 10 decisions in a row (10 decisions in a row that were late or broken).
 
-When a player is down, the referee pauses the whole match and says which player and why. It rolls back to the last
-decision before the run of failures and waits to be resumed. On resume, the players are started again and both
-are asked again from the rollback point. A restarted player has lost its memory, so it must cope. A player may keep
-history on disk in its own folder.
+The run of failures counts within one game and starts again from 0 at each new game. A pause and resume do not reset
+it: on resume, each side's run is counted again from the decisions that were kept.
+
+When a player is down, the referee pauses the whole match and says which player and why. It sends both players
+`bye` (without `game_over`) and stops them. It rolls back to the last decision before the run of failures (the
+last completed decision, if the player had no failures) and waits to be resumed. On resume, the players are
+started again and both are asked again from the rollback point, with `attempt` one higher (section 3).
+
+What survives a rollback: the decisions up to `last_retained_decision` stand, and the game goes on from exactly the
+state after that decision. Everything after it is void. The screenshots of voided decisions are deleted. A restarted
+player has lost its memory, so it must cope. A player may keep history on disk in its own folder, but it must not
+use anything from voided decisions (their screenshots, facts or its own replies to them): on an attempt above 1,
+delete or ignore every record of decisions above `last_retained_decision` from earlier attempts.
 
 ## 7. What a player may and may not do
 
@@ -172,7 +237,9 @@ tips are banned. Fixed text is fine, whatever it says.
 - **Isolation.** Never read the other player's folder, memory or tapes with sentences in them. Only talk to the
   referee through the protocol. During a game, the only file the referee gives you is the screenshot. Never read
   the tape folder of a game being played or of any game the other player played: not its `records.jsonl` (both
-  players' replies and sentences), not its `logs/` (both players' stderr) and not its other files.
+  players' replies and sentences), not its `logs/` (both players' stderr) and not its other files. The one
+  exception: the training tapes the operator puts in your workspace's `tapes/training/` (section 8). You may read
+  them, study them and replay them with `dummy:tape`.
 - **Model route.** Each side reaches its model only through its own CLI with the user's existing subscription:
   Claude through the `claude` CLI (Claude Code login) and ChatGPT through the `codex` CLI (ChatGPT login). No API
   keys. Any CLI mode is allowed, one call per decision or one long-running streaming session, as long as the model
@@ -193,8 +260,12 @@ The practice runner is in your workspace. Run it from the workspace root:
 
 ```
 uv run python -m referee practice --p1 <PLAYER> --p2 <PLAYER> [--games N] [--p1-char scorpion|subzero]
-    [--p2-char scorpion|subzero] [--screen] [--out DIR]
+    [--p2-char scorpion|subzero] [--screen] [--port N] [--out DIR]
 ```
+
+Two character pairings have start states, and only these can be played: `--p1-char scorpion --p2-char subzero` (the
+default) and `--p1-char subzero --p2-char scorpion`. There are no mirror matches. Any other pairing is refused with
+this list.
 
 `<PLAYER>` is a player folder (the referee runs `./run` in it, for example `players/<your side>`) or a dummy:
 
@@ -204,12 +275,17 @@ uv run python -m referee practice --p1 <PLAYER> --p2 <PLAYER> [--games N] [--p1-
 
 Put your own player on either side with the characters you choose. Playing your own player against itself is
 allowed (self-play). Practice games write tapes the same way as real games, in `tapes/` (or `--out`). `--screen`
-shows the match screen on 127.0.0.1 while it runs. `uv run python -m referee doctor` checks the setup.
+shows the match screen on 127.0.0.1 while it runs: open the URL it prints, which carries the run's access key.
+It uses the configured port, or a free one if that is busy (`--port 0` always takes a free one). `referee boot`
+writes start states to your workspace's own `states/`; the practice runner plays from the official start states,
+which are read only. `uv run python -m referee doctor` checks the setup.
 
 A *tape* is a folder per game with `meta.json`, `start.state`, `records.jsonl` (one line per decision), `frames/`
 (the screenshots), `states/`, `logs/` (each player's stderr) and `result.json`. A *training tape* is a tape with
-every `say`, `raw` answer and late reply removed, error text quoted from a player blanked, and no `logs/`. Training
-tapes, if you are given any, are in `tapes/training/`.
+every `say`, `raw` answer and late reply removed, error text quoted from a player blanked, no `logs/`, and no
+player folder or other file path in its `meta.json`. Training tapes, if you are given any, are in `tapes/training/`.
+The operator gives both sides the same training tapes. You may read and study them for training, and replay either
+side of one with `dummy:tape:tapes/training/<GAME>:<P1|P2>`.
 
 ## 9. Your workspace
 

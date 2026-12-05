@@ -255,7 +255,9 @@ thing with every `say` removed. It's what both sides get after the practice game
 7. Finals. If a rule breach is found mid-finals, throw out the game in progress, fix the problem, get sign-off
    again and restart from 0-0, as in the video.
 
-If the sets end 1-1, play one deciding game with set 1's characters. *(My call: the video doesn't say.)*
+If the sets end 1-1, play a deciding game whose characters follow a coin flip drawn once (seats stay fixed); a
+winnerless decider is replayed with the same flip. *(Controller ruling after the Stage 2 audit; it replaced "set 1's
+characters".)*
 
 ### 7.9a Practice and training
 

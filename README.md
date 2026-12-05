@@ -21,8 +21,10 @@ All commands run from the repo root as `uv run python -m ...`.
 
 - `referee practice --p1 SPEC --p2 SPEC [--games N] [--screen] [--out DIR] [--p1-char C] [--p2-char C]`
   plays practice games. Players are `dummy:random:<seed>`, `dummy:slow` and so on, or an AI spec.
-  `--screen` serves the live screen (host and port in `mk.toml`, `[screen]`) and prints the URL to open in a browser.
-- `referee match --p1 SPEC --p2 SPEC [--screen] [--out DIR]` plays the full finals: 2 sets, each first to 3 games,
+  `--screen` serves the live screen (host and port in `mk.toml`, `[screen]`; practice takes a free port if that one is
+  busy, `--port` overrides) and prints the URL to open in a browser. The URL carries a per-run access key (`?k=`).
+- `referee match --p1 SPEC --p2 SPEC [--screen] [--out DIR]` (only the folders of `[players.claude]` and
+  `[players.chatgpt]` in `mk.toml`, in that order) plays the full finals: 2 sets, each first to 3 games,
   each game first to 2 rounds, plus a deciding game at 1-1 in sets. A paused run exits 2 and prints its resume command.
 - `referee resume MATCH_DIR [--screen]` continues a paused match.
 - `referee strip-sentences SRC DST` copies a tape with the `say` sentences removed.
@@ -34,7 +36,8 @@ All commands run from the repo root as `uv run python -m ...`.
 
 ## Where things go
 
-- Tapes: `tapes/` (or `--out`), one folder per game, for example `practice-1`. Each holds `meta.json`, `records.jsonl`, `result.json`, the start state and frames; the screenshots sent to the players go to a sibling `<game>.shots/` folder, outside the tape.
+- Tapes: `tapes/` (or `--out`), one folder per game, for example `practice-1`. Each holds `meta.json`, `records.jsonl`, `result.json`, the start state and frames; the screenshots sent to the players go to `<[dirs] shots>/<match>/<game>/` (by default
+  `/Users/Shared/mk-shots`, readable by the player users), or to a sibling `<game>.shots/` folder when `shots` is empty.
 - Renders: `renders/`.
 - Saved states: `states/`. All of these, plus `cores/`, are git-ignored.
 

@@ -3,7 +3,8 @@
 #   mkclaude   -> /Users/mkclaude/workspace   (Claude's workspace, claude CLI)
 #   mkchatgpt  -> /Users/mkchatgpt/workspace  (ChatGPT's workspace, codex CLI)
 # Neither user can read your home folder or the other's. Both read only /Users/Shared/mk-assets
-# (ROM, emulator core, start states, claude binary). Both have network access.
+# (ROM, emulator core, start states, claude binary) and /Users/Shared/mk-shots (the screenshots the referee
+# gives them during practice and finals runs, written by you). Both have network access.
 #
 # Run it yourself in a terminal (it asks for your password, a Claude token and a Codex browser login):
 #   sudo bash ~/repos/mk/ops/setup-player-users.sh
@@ -18,6 +19,7 @@ ROM_SRC="$OP_HOME/Downloads/Mortal Kombat II (U) (V1.1).zip"
 CORE_SRC="$REPO/cores/snes9x_libretro.dylib"
 CLAUDE_SRC="$(readlink -f "$OP_HOME/.local/bin/claude")"
 CODEX=/opt/homebrew/bin/codex
+SHOTS=/Users/Shared/mk-shots
 SAFE_PATH="$ASSETS/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 echo "== 1. shared read-only assets in $ASSETS"
@@ -28,6 +30,11 @@ cp "$REPO"/states/start-*.state "$ASSETS/states/"
 cp "$CLAUDE_SRC" "$ASSETS/bin/claude"
 chown -R root:wheel "$ASSETS"
 chmod -R a+rX,go-w "$ASSETS"
+
+echo "== 1b. the players' screenshot root, yours, readable by them: $SHOTS"
+mkdir -p "$SHOTS"
+chown "$OP" "$SHOTS"
+chmod 755 "$SHOTS"
 
 echo "== 2. group mkplayers and the two users"
 if ! dscl . -read /Groups/mkplayers >/dev/null 2>&1; then
@@ -53,7 +60,13 @@ EOF
 done
 
 echo "== 3. let $OP start commands as the two users without a password (only as them)"
-printf '%s ALL=(mkclaude,mkchatgpt) NOPASSWD: ALL\n' "$OP" > /etc/sudoers.d/mk-players
+# use_pty off for these two users: the player stays in the process group the referee started, so the referee's
+# cleanup (sudo -u <user> pkill -KILL -g <pgid>) reaches all of it.
+{
+  printf '%s ALL=(mkclaude,mkchatgpt) NOPASSWD: ALL\n' "$OP"
+  printf 'Defaults>mkclaude !use_pty\n'
+  printf 'Defaults>mkchatgpt !use_pty\n'
+} > /etc/sudoers.d/mk-players
 chmod 440 /etc/sudoers.d/mk-players
 visudo -cf /etc/sudoers.d/mk-players
 
@@ -61,16 +74,16 @@ echo "== 4. workspaces"
 for SIDE in claude chatgpt; do
   U="mk$SIDE"; DEST="/Users/$U/workspace"
   if [ -e "$DEST" ]; then echo "$DEST exists, leaving it"; continue; fi
-  STAGE="$(mktemp -d)/ws"; chown "$OP" "$(dirname "$STAGE")"
+  STAGE="$(mktemp -d /private/tmp/mk-stage.XXXXXX)/ws"; chown "$OP" "$(dirname "$STAGE")"
   sudo -u "$OP" -H bash -c "cd '$REPO' && /opt/homebrew/bin/uv run python -m referee workspace --side $SIDE --dest '$STAGE'"
-  # point mk.toml at the shared assets instead of your home folder
+  # point mk.toml at the shared assets instead of your home folder (boot writes to the workspace's own states/)
   sudo -u "$OP" /usr/bin/python3 - "$STAGE/mk.toml" "$ASSETS" <<'PY'
 import re, sys
 p, assets = sys.argv[1], sys.argv[2]
 s = open(p).read()
 s = re.sub(r'(\[rom\][^\[]*?path = )"[^"]*"', lambda m: m.group(1) + '"' + assets + '/Mortal Kombat II (U) (V1.1).zip"', s, flags=re.S)
 s = re.sub(r'(\[core\][^\[]*?path = )"[^"]*"', lambda m: m.group(1) + '"' + assets + '/snes9x_libretro.dylib"', s, flags=re.S)
-s = re.sub(r'(?m)^states = "[^"]*"', 'states = "' + assets + '/states"', s)
+s = re.sub(r'(?m)^start_states = "[^"]*"', 'start_states = "' + assets + '/states"', s)
 open(p, "w").write(s)
 PY
   if grep -q "$OP_HOME" "$STAGE/mk.toml"; then echo "mk.toml still names $OP_HOME" >&2; exit 1; fi
