@@ -42,6 +42,28 @@ def test_rules_document_every_protocol_key():
     assert all(f"`{p.value}`" in RULES for p in Phase)
 
 
+def test_runbook_keeps_players_and_tapes_out_of_the_repo():
+    """Unsandboxed build and training sessions must find no built player and no tape with sentences in ~/repos/mk."""
+    runbook = (REPO / "rules" / "RUNBOOK.md").read_text()
+    lines = [l for l in runbook.splitlines() if "python -m referee" in l or "python -m replay" in l or l.startswith("cp ")]
+    runs = [l for l in lines if any(f"-m referee {c}" in l for c in ("practice", "match", "resume"))]
+    assert len(runs) >= 3
+    for l in runs:
+        assert "--out ~/mk-operator/tapes/" in l or "resume ~/mk-operator/tapes/" in l, l
+        assert " players/" not in l, l
+    for l in lines:
+        if "--tapes" in l or "-m replay" in l:
+            assert "tapes/" not in l.replace("~/mk-operator/tapes/", ""), l
+        if l.startswith("cp "):
+            assert l.split()[-1].startswith("~/mk-operator/"), l
+    assert "outside `~/repos/mk` and outside both workspaces" in runbook
+
+
+def test_rules_name_the_tape_files_players_must_not_read():
+    section7 = RULES.split("## 7.")[1].split("## 8.")[0]
+    assert "`records.jsonl`" in section7 and "`logs/`" in section7
+
+
 def test_briefs_identical_except_own_names():
     values = {
         "claude": ["Claude", "claude", "players/claude", "claude-opus-5-5"],

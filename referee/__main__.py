@@ -112,7 +112,7 @@ def match_cli(kind: str, argv: list[str]) -> int:
         ap.add_argument("--p2-char", default="subzero")
     a = ap.parse_args(argv)
     cfg = load_config()
-    out = (a.out or cfg.tapes_dir / f"{'practice' if kind == 'practice' else 'finals'}-{_stamp()}").resolve()
+    out = (a.out.expanduser() if a.out else cfg.tapes_dir / f"{'practice' if kind == 'practice' else 'finals'}-{_stamp()}").resolve()
     if (out / "match.json").exists():
         print(f"{out} already holds a match; resume it instead", file=sys.stderr)
         return 1
@@ -132,7 +132,7 @@ def resume_cli(argv: list[str]) -> int:
     ap.add_argument("match_dir", type=Path)
     ap.add_argument("--screen", action="store_true")
     a = ap.parse_args(argv)
-    return _run(resume_match, load_config(), a.match_dir.resolve(), _screen(a.screen))
+    return _run(resume_match, load_config(), a.match_dir.expanduser().resolve(), _screen(a.screen))
 
 
 def workspace_cli(argv: list[str]) -> int:

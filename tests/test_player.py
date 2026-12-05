@@ -185,6 +185,9 @@ def test_player_command(cfg):
     assert player_command("dummy:crash:2", cfg)[0][-2:] == ["--at", "2"]
     assert player_command("dummy:broken:4", cfg)[0][-2:] == ["--n", "4"]
     assert player_command("players/claude", cfg) == (["./run"], (cfg.root / "players/claude").resolve())
+    # the runbook keeps built players in an operator folder outside the repo
+    assert player_command("/abs/mk-operator/players/claude", cfg) == (["./run"], Path("/abs/mk-operator/players/claude"))
+    assert player_command("~/mk-operator/players/claude", cfg)[1] == Path.home() / "mk-operator/players/claude"
     assert cfg.root == ROOT
     for bad in ("dummy:nope", "dummy:idle:3", "dummy:random:x"):
         with pytest.raises(ValueError):

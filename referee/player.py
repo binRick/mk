@@ -45,7 +45,7 @@ _EXITED = object()  # resolves a pending decision when the player's stdout close
 def player_command(spec: str, cfg: Config) -> tuple[list[str], Path]:
     """'dummy:<kind>[:<n>]' runs referee.dummies from the repo root; anything else is a player folder with ./run."""
     if not spec.startswith("dummy:"):
-        return ["./run"], (cfg.root / spec).resolve()
+        return ["./run"], (cfg.root / Path(spec).expanduser()).resolve()  # relative to the repo, or absolute
     kind, _, n = spec.removeprefix("dummy:").partition(":")
     if kind not in DUMMY_KINDS:
         raise ValueError(f"unknown dummy kind {kind!r} in {spec!r}")

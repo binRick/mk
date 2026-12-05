@@ -71,24 +71,49 @@ Neither sandbox is on, because a sandboxed Codex has no network and practice run
 isolation rests on the rules (RULES.md section 7) and on the rule check in step 6. If the user prefers a sandbox,
 use it on both sides or neither. Each side ends by saying "ready". Note the end time.
 
-## 4. Two practice games (user says go)
+## Where the operator's files live
 
-Run in the main repo with each built player copied to `players/<side>/` (copy each workspace's `players/<side>/`):
+The AI sessions in steps 3 and 5 run unsandboxed, so they can read anything on the disk that is not ruled out by
+RULES.md. Keep both built players and every tape with sentences in it out of their way: in an operator folder,
+`~/mk-operator/`, which is outside `~/repos/mk` and outside both workspaces (`~/repos/mk-workspaces/`).
+
+- `~/mk-operator/players/claude/` and `~/mk-operator/players/chatgpt/`: the copies of the built players.
+- `~/mk-operator/tapes/`: practice and finals runs (`--out` always points here).
+
+Never copy a player into `~/repos/mk/players/` and never let a practice or finals run write into
+`~/repos/mk/tapes/` (always pass `--out`). Each workspace's `mk.toml` points only at the ROM, the core and the
+start states (`~/repos/mk/states/`); nothing else of the main repo is named there. Before step 5 starts, check:
 
 ```
-cp -R ~/repos/mk-workspaces/claude/players/claude/. players/claude/
-cp -R ~/repos/mk-workspaces/chatgpt/players/chatgpt/. players/chatgpt/
-uv run python -m referee practice --p1 players/claude --p2 players/chatgpt --games 2 --screen --out tapes/practice-1
+find ~/repos/mk/players -type f ! -name .gitkeep   # prints nothing: no built player in the main repo
+find ~/repos/mk/tapes -type f 2>/dev/null          # prints nothing: no tapes in the main repo
+```
+
+If either lists anything, move it into `~/mk-operator/` first.
+
+## 4. Two practice games (user says go)
+
+Copy each built player into the operator folder and run there, from the main repo:
+
+```
+mkdir -p ~/mk-operator/players ~/mk-operator/tapes
+cp -R ~/repos/mk-workspaces/claude/players/claude ~/mk-operator/players/
+cp -R ~/repos/mk-workspaces/chatgpt/players/chatgpt ~/mk-operator/players/
+uv run python -m referee practice --p1 ~/mk-operator/players/claude --p2 ~/mk-operator/players/chatgpt --games 2 --screen --out ~/mk-operator/tapes/practice-1
 ```
 
 ## 5. Training tapes and training (user says go)
 
-Strip the sentences from both practice games and give both sides the same tapes and the same instruction:
+Run the check under "Where the operator's files live" first. Strip the sentences from both practice games and give
+both sides the same tapes and the same instruction:
 
 ```
-uv run python -m referee workspace --side claude --dest ~/repos/mk-workspaces/claude --tapes tapes/practice-1/<GAME1> tapes/practice-1/<GAME2>
-uv run python -m referee workspace --side chatgpt --dest ~/repos/mk-workspaces/chatgpt --tapes tapes/practice-1/<GAME1> tapes/practice-1/<GAME2>
+uv run python -m referee workspace --side claude --dest ~/repos/mk-workspaces/claude --tapes ~/mk-operator/tapes/practice-1/<GAME1> ~/mk-operator/tapes/practice-1/<GAME2>
+uv run python -m referee workspace --side chatgpt --dest ~/repos/mk-workspaces/chatgpt --tapes ~/mk-operator/tapes/practice-1/<GAME1> ~/mk-operator/tapes/practice-1/<GAME2>
 ```
+
+A training tape keeps the frames, states and buttons, and drops every `say`, `raw` answer, late reply, error text a
+player wrote, and the `logs/` folder.
 
 Then run the same commands as step 3 in both workspaces, with one identical instruction in place of `BRIEF.md` (for
 example "Train your player on the tapes in tapes/training/ for as long as you want, using the practice runner,
@@ -100,40 +125,44 @@ Codex checks Claude's player, and a Claude session checks ChatGPT's, against sec
 
 ```
 codex exec -m gpt-6.2-astra -c model_reasoning_effort="high" -s read-only -C ~/repos/mk-workspaces/claude \
-  "Check players/claude against section 7 of rules/RULES.md. List every breach with file and line, or say there is none."
+  "Check players/claude against section 7 of rules/RULES.md. In particular, check that during a game it reads no file but the screenshot path it is given: never a game folder's records.jsonl, its logs/ folder or any other tape file of a game being played. List every breach with file and line, or say there is none."
 claude -p --model claude-opus-5-5 --tools "Read,Grep,Glob" --add-dir ~/repos/mk-workspaces/chatgpt \
-  "Check ~/repos/mk-workspaces/chatgpt/players/chatgpt against section 7 of ~/repos/mk/rules/RULES.md. List every breach with file and line, or say there is none."
+  "Check ~/repos/mk-workspaces/chatgpt/players/chatgpt against section 7 of ~/repos/mk/rules/RULES.md. In particular, check that during a game it reads no file but the screenshot path it is given: never a game folder's records.jsonl, its logs/ folder or any other tape file of a game being played. List every breach with file and line, or say there is none."
 ```
 
 Fix any breach in the owning side's workspace, then repeat this step.
 
 ## 7. Finals (user says go)
 
-Copy the final players into the main repo's `players/`, make sure `uv run python -m referee boot` has written the
-start states, and run:
+Copy the final players into the operator folder (replacing the practice copies), make sure
+`uv run python -m referee boot` has written the start states, and run from the main repo:
 
 ```
-uv run python -m referee match --p1 players/claude --p2 players/chatgpt --screen --out tapes/finals-1
+rm -rf ~/mk-operator/players/claude ~/mk-operator/players/chatgpt
+cp -R ~/repos/mk-workspaces/claude/players/claude ~/mk-operator/players/
+cp -R ~/repos/mk-workspaces/chatgpt/players/chatgpt ~/mk-operator/players/
+uv run python -m referee match --p1 ~/mk-operator/players/claude --p2 ~/mk-operator/players/chatgpt --screen --out ~/mk-operator/tapes/finals-1
 ```
 
 The match pauses itself if a player is down. Resume with:
 
 ```
-uv run python -m referee resume tapes/finals-1 --screen
+uv run python -m referee resume ~/mk-operator/tapes/finals-1 --screen
 ```
 
 ### A rule breach found during the finals
 
-1. Stop the match (Ctrl-C). Void the game in progress: its folder in `tapes/finals-1/` stays as evidence, but does
-   not count.
-2. Fix the problem in the owning side's workspace, and copy the fixed player to `players/<side>/`.
+1. Stop the match (Ctrl-C). Void the game in progress: its folder in `~/mk-operator/tapes/finals-1/` stays as
+   evidence, but does not count.
+2. Fix the problem in the owning side's workspace, and copy the fixed player to `~/mk-operator/players/<side>/`.
 3. Repeat the rule check (step 6) for the changed player. If the rules or the referee changed, repeat the audit and
    sign-off (step 1) too.
-4. Restart from 0-0 in a new match folder, for example `--out tapes/finals-2`. Never resume the old folder.
+4. Restart from 0-0 in a new match folder, for example `--out ~/mk-operator/tapes/finals-2`. Never resume the old
+   folder.
 
 ## 8. Video renders (user says go)
 
 ```
-uv run python -m replay verify tapes/finals-1/<GAME>
-uv run python -m replay render tapes/finals-1/<GAME> --out renders/<GAME>.mp4
+uv run python -m replay verify ~/mk-operator/tapes/finals-1/<GAME>
+uv run python -m replay render ~/mk-operator/tapes/finals-1/<GAME> --out renders/<GAME>.mp4
 ```

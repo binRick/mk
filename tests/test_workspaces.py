@@ -37,7 +37,8 @@ def test_workspace_mk_toml_has_absolute_paths(tmp_path):
     mine, theirs = load_config(ws / "mk.toml"), load_config(REPO / "mk.toml")
     assert mine.rom_path == theirs.rom_path and mine.core_path == theirs.core_path
     assert mine.states_dir == theirs.states_dir and mine.states_dir.is_absolute()
-    assert mine.tapes_dir == (ws / "tapes").resolve()
+    assert mine.tapes_dir == (ws / "tapes").resolve() and mine.renders_dir == (ws / "renders").resolve()
+    assert all(p.dir.is_relative_to(ws.resolve()) for p in mine.players.values())  # only ROM, core and states point out
     assert mine.core_sha1 == theirs.core_sha1
 
 
