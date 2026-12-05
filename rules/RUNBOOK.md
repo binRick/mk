@@ -175,13 +175,17 @@ mkdir -p ~/mk-operator/review/claude-finals ~/mk-operator/review/chatgpt-finals
 sudo -u mkclaude -H tar -C /Users/mkclaude/workspace -cf - players/claude | tar -C ~/mk-operator/review/claude-finals -xf -
 sudo -u mkchatgpt -H tar -C /Users/mkchatgpt/workspace -cf - players/chatgpt | tar -C ~/mk-operator/review/chatgpt-finals -xf -
 diff -r ~/mk-operator/review/claude ~/mk-operator/review/claude-finals && diff -r ~/mk-operator/review/chatgpt ~/mk-operator/review/chatgpt-finals
-uv run python -m referee match --p1 /Users/mkclaude/workspace/players/claude --p2 /Users/mkchatgpt/workspace/players/chatgpt --screen --out ~/mk-operator/tapes/finals-1
+uv run python -m referee match --claude /Users/mkclaude/workspace/players/claude --chatgpt /Users/mkchatgpt/workspace/players/chatgpt --screen --out ~/mk-operator/tapes/finals-1
 ```
 
-The referee refuses the match unless P1 is the folder of `[players.claude]` and P2 that of `[players.chatgpt]` in
-`mk.toml`; both run as their own users (`run_as`), with screenshots in `/Users/Shared/mk-shots/finals-1/<GAME>/`.
-If the sets end 1-1 the referee flips the coin for the deciding game's characters, prints it and records it in
-`match.json` (and in the deciding game's `meta.json`).
+The referee refuses the match unless `--claude` is the folder of `[players.claude]` and `--chatgpt` that of
+`[players.chatgpt]` in `mk.toml`; both run as their own users (`run_as`), with screenshots in
+`/Users/Shared/mk-shots/finals-1/<GAME>/`. The seats follow from the set: in set 1 Claude is P1 (Scorpion) and
+ChatGPT P2 (Sub-Zero), in set 2 the other way round. Each game starts each player from its own folder, as its own
+user, in whichever seat it has. If the sets end 1-1 the referee flips the coin for the deciding game's seats (who is
+P1, and so Scorpion), prints it and records it in `match.json` (and in the deciding game's `meta.json`). Scores
+in `match.json` are per entrant (`claude`, `chatgpt`). A `match.json` from a referee older than the seat swap
+is refused; start a new match folder.
 
 The match pauses itself if a player is down. Resume with (it checks the entrants again):
 

@@ -23,9 +23,10 @@ All commands run from the repo root as `uv run python -m ...`.
   plays practice games. Players are `dummy:random:<seed>`, `dummy:slow` and so on, or an AI spec.
   `--screen` serves the live screen (host and port in `mk.toml`, `[screen]`; practice takes a free port if that one is
   busy, `--port` overrides) and prints the URL to open in a browser. The URL carries a per-run access key (`?k=`).
-- `referee match --p1 SPEC --p2 SPEC [--screen] [--out DIR]` (only the folders of `[players.claude]` and
-  `[players.chatgpt]` in `mk.toml`, in that order) plays the full finals: 2 sets, each first to 3 games,
-  each game first to 2 rounds, plus a deciding game at 1-1 in sets. A paused run exits 2 and prints its resume command.
+- `referee match --claude SPEC --chatgpt SPEC [--screen] [--out DIR]` (only the folders of `[players.claude]` and
+  `[players.chatgpt]` in `mk.toml`) plays the full finals: 2 sets, each first to 3 games,
+  each game first to 2 rounds, plus a deciding game at 1-1 in sets. Claude is P1 in set 1 and ChatGPT in set 2 (P1 is
+  always Scorpion); the decider's coin flip picks its P1. A paused run exits 2 and prints its resume command.
 - `referee resume MATCH_DIR [--screen]` continues a paused match.
 - `referee strip-sentences SRC DST` copies a tape with the `say` sentences removed.
 - `referee workspace --side {claude,chatgpt} --dest DIR [--tapes ...]` builds an isolated player workspace, optionally with stripped tapes.

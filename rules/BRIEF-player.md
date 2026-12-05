@@ -20,6 +20,10 @@ Your model route is the `{CLI}` CLI with the model `{MODEL}`. No API keys.
    against itself. Use `--screen` if you want to watch.
 4. Keep building and training for as long as you want. Record the number of practice games you run.
 
+Your player must work in either seat (P1 or P2) and with either character: the seats swap between the sets of the
+finals (RULES.md section 1). Read your seat and character from `hello` and from every `decide` message (`side`,
+`character`); they can change from one game to the next.
+
 ## Fairness
 
 Your code will be checked against RULES.md section 7 before the finals. The model must choose every move. Your code

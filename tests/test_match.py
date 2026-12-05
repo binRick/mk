@@ -10,8 +10,8 @@ import pytest
 import referee.match as match_mod
 from referee.config import load_config
 from referee.game import GameResult
-from referee.match import (EntrantError, MatchState, finals_state, practice_state, resume_match, run_match,
-                           verify_finals_entrants)
+from referee.match import (EntrantError, MatchFormatError, MatchState, finals_state, practice_state, resume_match,
+                           run_match, verify_finals_entrants)
 from referee.menus import start_state_path
 
 
@@ -26,25 +26,43 @@ def finals() -> MatchState:
     return finals_state(finals_cfg(), "players/claude", "players/chatgpt")
 
 
-def flip(s: MatchState, monkeypatch, scorpion: str) -> None:
-    monkeypatch.setattr(match_mod.secrets, "randbelow", lambda n: ("P1", "P2").index(scorpion))
+def flip(s: MatchState, monkeypatch, p1: str) -> None:
+    monkeypatch.setattr(match_mod.secrets, "randbelow", lambda n: ("claude", "chatgpt").index(p1))
     s.draw_decider_flip()
 
 
 def feed(s: MatchState, winners: str) -> None:
+    """Record the next games' winners: a seat (P1, P2), an entrant (claude, chatgpt, mapped to its seat in that game)
+    or None."""
     for w in winners.split():
         g = s.next_game()
         assert g is not None, "match ended early"
-        w = None if w == "None" else w
+        w = {"None": None, g.p1.player: "P1", g.p2.player: "P2"}.get(w, w)
         s.record(GameResult(g.game_id, "complete", w, [w, w], 10, None, None), g)
 
 
-def test_set_ends_at_three():
+def seats(g) -> tuple:
+    return (g.p1.player, g.p1.character, g.p2.player, g.p2.character)
+
+
+def test_set_ends_at_three_and_the_seats_swap():
     s = finals()
-    feed(s, "P1 P1 P1")
     g = s.next_game()
-    assert g.game_id == "set2-game1" and g.p1.character == "subzero" and g.p2.character == "scorpion"
-    assert g.p1.player == "claude" and g.p2.player == "chatgpt"
+    assert seats(g) == ("claude", "scorpion", "chatgpt", "subzero")
+    feed(s, "claude claude claude")
+    g = s.next_game()
+    assert g.game_id == "set2-game1" and seats(g) == ("chatgpt", "scorpion", "claude", "subzero")
+    assert s.score()["entrants"] == ("claude", "chatgpt") and s.score()["sets"] == (1, 0)
+
+
+def test_score_is_per_entrant_and_the_screen_score_per_seat():
+    s = finals()
+    feed(s, "claude claude claude chatgpt")  # set 2: chatgpt (P1) wins game 1
+    g = s.next_game()
+    assert g.game_id == "set2-game2" and s.score()["games_in_set"] == (0, 1)
+    assert g.score == (1, 0)  # in seat order: P1 is chatgpt
+    assert [x["winner"] for x in s.games] == ["claude"] * 3 + ["chatgpt"]
+    assert s.games[-1]["winner_side"] == "P1" and (s.games[-1]["p1"], s.games[-1]["p2"]) == ("chatgpt", "claude")
 
 
 def test_set_one_runs_until_three_wins():
@@ -61,25 +79,35 @@ def test_both_sets_always_played():
     assert s.next_game() is not None
 
 
-def test_one_one_needs_decider(monkeypatch):
+@pytest.mark.parametrize("p1", ["claude", "chatgpt"])
+def test_one_one_needs_decider_and_the_flip_picks_its_seats(monkeypatch, p1):
     s = finals()
-    feed(s, "P1 P1 P1 P2 P2 P2")
+    feed(s, "claude claude claude chatgpt chatgpt chatgpt")
     assert s.needs_decider_flip()
     with pytest.raises(RuntimeError):
-        s.next_game()  # no characters before the coin is flipped
-    flip(s, monkeypatch, "P1")
+        s.next_game()  # no seats before the coin is flipped
+    flip(s, monkeypatch, p1)
+    assert s.decider_flip["p1"] == p1
+    other = "chatgpt" if p1 == "claude" else "claude"
     g = s.next_game()
-    assert g.game_id == "decider" and (g.p1.character, g.p2.character) == ("scorpion", "subzero")
-    assert (g.p1.player, g.p2.player) == ("claude", "chatgpt") and g.decider_flip == s.decider_flip
+    assert g.game_id == "decider" and seats(g) == (p1, "scorpion", other, "subzero")
+    assert g.decider_flip == s.decider_flip
     assert g.header_label == "FINALS · DECIDER" and s.score()["sets"] == (1, 1)
-    feed(s, "P2")
+    feed(s, "chatgpt")
     assert s.next_game() is None and s.score()["sets"] == (1, 2)
 
 
 def test_two_nil_no_decider():
     s = finals()
-    feed(s, "P1 P1 P1 P1 P2 P1 P1")
+    feed(s, "claude claude claude claude chatgpt claude claude")
     assert s.next_game() is None and s.score()["sets"] == (2, 0)
+
+
+def test_two_nil_by_seat_is_one_one_by_entrant():
+    """P1 winning every game is 1-1 in sets: the seats swap."""
+    s = finals()
+    feed(s, "P1 P1 P1 P1 P1 P1")
+    assert s.score()["sets"] == (1, 1) and s.needs_decider_flip()
 
 
 def test_header_label():
@@ -132,12 +160,12 @@ def test_winnerless_game_counts_for_neither_and_schedule_moves_on():
 
 def test_winnerless_decider_is_replayed_under_a_new_id(monkeypatch):
     s = finals()
-    feed(s, "P1 P1 P1 P2 P2 P2")
-    flip(s, monkeypatch, "P2")
+    feed(s, "claude claude claude chatgpt chatgpt chatgpt")
+    flip(s, monkeypatch, "chatgpt")
     feed(s, "None")
     g = s.next_game()
     assert g.game_id == "decider-2" and g.header_label == "FINALS · DECIDER"
-    assert (g.p1.character, g.p2.character) == ("subzero", "scorpion") and not s.needs_decider_flip()
+    assert seats(g) == ("chatgpt", "scorpion", "claude", "subzero") and not s.needs_decider_flip()
     feed(s, "P1")
     assert s.next_game() is None
 
@@ -147,23 +175,23 @@ def test_winnerless_decider_is_replayed_under_a_new_id(monkeypatch):
 def test_decider_flip_drawn_once_saved_first_and_reused(tmp_path, monkeypatch):
     cfg = finals_cfg()
     s = finals()
-    feed(s, "P1 P1 P1 P2 P2 P2")
+    feed(s, "claude claude claude chatgpt chatgpt chatgpt")
     draws = []
-    monkeypatch.setattr(match_mod.secrets, "randbelow", lambda n: draws.append(n) or 1)  # Scorpion: P2
+    monkeypatch.setattr(match_mod.secrets, "randbelow", lambda n: draws.append(n) or 1)  # P1: chatgpt
     seen = []
 
     async def fake(emu, spec, cfg, game_dir, screen=None, resume=False):
         on_disk = json.loads((tmp_path / "match.json").read_text()).get("decider_flip")
-        seen.append((spec.game_id, spec.p1.character, spec.p2.character, spec.start_state, on_disk,
+        seen.append((spec.game_id, spec.p1.player, spec.p2.player, spec.start_state, on_disk,
                      Path(game_dir).exists(), spec.decider_flip))
         return GameResult(spec.game_id, "complete", None if spec.game_id == "decider" else "P1", [], 3, None, None)
 
     monkeypatch.setattr(match_mod, "run_game", fake)
     out = asyncio.run(run_match(cfg, tmp_path, s, emu=object()))
     assert draws == [2] and out.next_game() is None
-    zs = start_state_path(cfg, "subzero", "scorpion")
-    assert [x[:4] for x in seen] == [("decider", "subzero", "scorpion", zs), ("decider-2", "subzero", "scorpion", zs)]
-    assert all(x[4] == s.decider_flip and x[4]["scorpion"] == "P2" for x in seen)  # saved before the game ran
+    ss = start_state_path(cfg, "scorpion", "subzero")
+    assert [x[:4] for x in seen] == [("decider", "chatgpt", "claude", ss), ("decider-2", "chatgpt", "claude", ss)]
+    assert all(x[4] == s.decider_flip and x[4]["p1"] == "chatgpt" for x in seen)  # saved before the game ran
     assert not any(x[5] for x in seen)  # ... and before its folder existed
     assert all(x[6] == s.decider_flip for x in seen)  # the game's meta.json gets it from the spec
     assert isinstance(s.decider_flip["drawn_at"], int)
@@ -171,40 +199,62 @@ def test_decider_flip_drawn_once_saved_first_and_reused(tmp_path, monkeypatch):
 
 def test_resume_never_redraws_the_flip(tmp_path, monkeypatch):
     s = finals()
-    feed(s, "P1 P1 P1 P2 P2 P2")
-    flip(s, monkeypatch, "P1")
+    feed(s, "claude claude claude chatgpt chatgpt chatgpt")
+    flip(s, monkeypatch, "claude")
     s.save(tmp_path)
     monkeypatch.setattr(match_mod.secrets, "randbelow", lambda n: pytest.fail("flip drawn again"))
     t = MatchState.load(finals_cfg(), tmp_path)
     assert t.decider_flip == s.decider_flip and not t.needs_decider_flip()
     g = t.next_game()
-    assert (g.p1.character, g.p2.character) == ("scorpion", "subzero")
+    assert seats(g) == ("claude", "scorpion", "chatgpt", "subzero")
+
+
+def test_an_older_finals_match_json_is_refused(tmp_path):
+    (tmp_path / "match.json").write_text(json.dumps({
+        "kind": "finals", "p1_spec": "players/claude", "p2_spec": "players/chatgpt", "games": [], "practice": {},
+        "decider_flip": {"scorpion": "P1", "drawn_at": 1}}))
+    with pytest.raises(MatchFormatError, match="older referee.*new match folder"):
+        MatchState.load(finals_cfg(), tmp_path)
+    p = subprocess.run([sys.executable, "-m", "referee", "resume", str(tmp_path)], cwd=load_config().root,
+                       capture_output=True, text=True)
+    assert p.returncode == 1 and "refused" in p.stderr and "older referee" in p.stderr
+
+
+def test_an_older_practice_match_json_still_loads(tmp_path):
+    (tmp_path / "match.json").write_text(json.dumps({
+        "kind": "practice", "p1_spec": "dummy:idle", "p2_spec": "dummy:idle", "practice": {
+            "games": 2, "p1_char": "scorpion", "p2_char": "subzero"},
+        "games": [{"game_id": "practice-1", "set_no": 1, "game_no": 1, "p1_char": "scorpion", "p2_char": "subzero",
+                   "status": "complete", "winner": "P2"}]}))
+    s = MatchState.load(load_config(), tmp_path)
+    assert s.next_game().game_id == "practice-2" and s.score()["games_in_set"] == (0, 1)
 
 
 def test_decider_meta_records_the_flip(cfg):
     from referee.game import _meta
 
     s = finals()
-    s.decider_flip = {"scorpion": "P2", "drawn_at": 1}
-    feed(s, "P1 P1 P1 P2 P2 P2")
+    s.decider_flip = {"p1": "chatgpt", "drawn_at": 1}
+    feed(s, "claude claude claude chatgpt chatgpt chatgpt")
     spec = s.next_game()
     emu = type("E", (), {"fps": 60.0, "sample_rate": 32040})()
-    assert _meta(spec, cfg, emu)["decider_flip"] == {"scorpion": "P2", "drawn_at": 1}
+    assert _meta(spec, cfg, emu)["decider_flip"] == {"p1": "chatgpt", "drawn_at": 1}
+    assert _meta(spec, cfg, emu)["seats"]["P1"]["player"] == "chatgpt"
     assert "decider_flip" not in _meta(finals().next_game(), cfg, emu)
 
 
 # --- finals entrants ---
 
-@pytest.mark.parametrize("p1, p2, message", [
-    ("players/chatgpt", "players/claude", "must be claude"),
+@pytest.mark.parametrize("claude, chatgpt, message", [
+    ("players/chatgpt", "players/claude", "claude must be claude's player"),
     ("players/claude", "players/claude", "same player"),
     ("dummy:idle", "players/chatgpt", "dummy"),
     ("players/claude", "dummy:random:1", "dummy"),
     ("/tmp/elsewhere/claude", "players/chatgpt", "not a configured player folder"),
 ])
-def test_finals_refuse_wrong_entrants(p1, p2, message):
+def test_finals_refuse_wrong_entrants(claude, chatgpt, message):
     with pytest.raises(EntrantError, match=message):
-        finals_state(finals_cfg(), p1, p2)
+        finals_state(finals_cfg(), claude, chatgpt)
 
 
 def _run_as(cfg, claude, chatgpt):
@@ -235,6 +285,20 @@ def test_finals_entrants_are_the_configured_players():
     verify_finals_entrants(cfg, str(cfg.players["claude"].dir), str(cfg.players["chatgpt"].dir))
     g = finals_state(cfg, str(cfg.players["claude"].dir), "players/chatgpt").next_game()
     assert (g.p1.player, g.p2.player) == ("claude", "chatgpt")
+    assert (g.p1.spec, g.p2.spec) == (str(cfg.players["claude"].dir), "players/chatgpt")
+
+
+def test_each_game_launches_each_entrant_from_its_own_folder_in_its_seat():
+    from referee.player import player_command
+
+    cfg = finals_cfg()
+    s = finals()
+    feed(s, "claude claude claude")
+    g = s.next_game()  # set 2: chatgpt in P1
+    assert (g.p1.spec, g.p2.spec) == ("players/chatgpt", "players/claude")
+    for seat, key in ((g.p1, "chatgpt"), (g.p2, "claude")):
+        cmd, _ = player_command(seat.spec, cfg)
+        assert cmd[:4] == ["sudo", "-n", "-u", f"mk{key}"] and str(cfg.players[key].dir) in cmd[-1]
 
 
 def test_resume_reverifies_finals_entrants(tmp_path):
@@ -267,7 +331,7 @@ def test_practice_cli_lists_the_pairings(tmp_path):
 
 
 def test_match_cli_refuses_dummies(tmp_path):
-    p = subprocess.run([sys.executable, "-m", "referee", "match", "--p1", "dummy:idle", "--p2", "dummy:idle",
+    p = subprocess.run([sys.executable, "-m", "referee", "match", "--claude", "dummy:idle", "--chatgpt", "dummy:idle",
                         "--out", str(tmp_path / "m")], cwd=load_config().root, capture_output=True, text=True)
     assert p.returncode == 1 and "refused" in p.stderr and not (tmp_path / "m").exists()
 

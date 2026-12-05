@@ -83,7 +83,9 @@ def _report(state, match_dir: Path, screen_flag: bool) -> int:
         print(f"resume with: uv run python -m referee resume {match_dir}" + (" --screen" if screen_flag else ""))
         return 2
     sc = state.score()
-    print(f"match over. sets {sc['sets'][0]}-{sc['sets'][1]}; games in the last set {sc['games_in_set'][0]}-{sc['games_in_set'][1]}")
+    a, b = sc["entrants"]
+    print(f"match over. sets {a} {sc['sets'][0]}-{sc['sets'][1]} {b}; "
+          f"games in the last set {a} {sc['games_in_set'][0]}-{sc['games_in_set'][1]} {b}")
     return 0
 
 
@@ -110,8 +112,12 @@ def match_cli(kind: str, argv: list[str]) -> int:
     from referee.match import finals_state, practice_state
 
     ap = argparse.ArgumentParser(prog=f"python -m referee {kind}")
-    ap.add_argument("--p1", required=True)
-    ap.add_argument("--p2", required=True)
+    if kind == "practice":
+        ap.add_argument("--p1", required=True)
+        ap.add_argument("--p2", required=True)
+    else:  # the finals name the entrants; each game's seats follow from the set (and the decider's coin flip)
+        ap.add_argument("--claude", required=True, help="Claude's player folder ([players.claude] in mk.toml)")
+        ap.add_argument("--chatgpt", required=True, help="ChatGPT's player folder ([players.chatgpt] in mk.toml)")
     ap.add_argument("--screen", action="store_true")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--port", type=int, help="screen port (default: mk.toml's, or a free one if that is busy; 0: free)")
@@ -127,7 +133,7 @@ def match_cli(kind: str, argv: list[str]) -> int:
         return 1
     try:
         state = (practice_state(cfg, a.p1, a.p2, a.games, a.p1_char, a.p2_char) if kind == "practice"
-                 else finals_state(cfg, a.p1, a.p2))
+                 else finals_state(cfg, a.claude, a.chatgpt))
     except ValueError as e:  # wrong finals entrants, or a practice pairing with no start state
         print(f"refused: {e}", file=sys.stderr)
         return 1
@@ -146,16 +152,16 @@ def resume_cli(argv: list[str]) -> int:
     ap.add_argument("--screen", action="store_true")
     ap.add_argument("--port", type=int, help="screen port (default: mk.toml's; 0: a free one)")
     a = ap.parse_args(argv)
-    from referee.match import EntrantError, MatchState, verify_finals_entrants
+    from referee.match import EntrantError, MatchFormatError, MatchState, verify_finals_entrants
 
     cfg, match_dir = load_config(), a.match_dir.expanduser().resolve()
-    state = MatchState.load(cfg, match_dir)
-    if state.kind == "finals":
-        try:
-            verify_finals_entrants(cfg, state.p1_spec, state.p2_spec)
-        except EntrantError as e:
-            print(f"refused: {e}", file=sys.stderr)
-            return 1
+    try:
+        state = MatchState.load(cfg, match_dir)
+        if state.kind == "finals":
+            verify_finals_entrants(cfg, state.specs["claude"], state.specs["chatgpt"])
+    except (EntrantError, MatchFormatError) as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
     return _run(resume_match, cfg, match_dir, _screen(a.screen, a.port, fallback=state.kind == "practice"))
 
 

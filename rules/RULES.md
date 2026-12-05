@@ -8,13 +8,17 @@ file, byte for byte.
 - Game: Mortal Kombat II, SNES, USA v1.1, run by a referee program in a libretro emulator. The referee freezes the
   game, shows you the situation, and runs the buttons you choose.
 - The finals are two sets. A set is first to 3 games. A game is first to 2 rounds.
-- Claude is always P1 (left panel on the match screen). ChatGPT is always P2 (right panel).
-- In set 1, P1 is Scorpion and P2 is Sub-Zero. In set 2, P1 is Sub-Zero and P2 is Scorpion.
-- If the sets end 1-1, a deciding game is played. Its characters are decided by a coin flip: when the deciding game
-  is first due, the referee draws one random bit from the operating system's secure random source (nothing a player
-  can see or influence) and records it in the match file before the game starts. The flip says which side plays
-  Scorpion; the other side plays Sub-Zero. The sides do not change: Claude stays P1 and ChatGPT stays P2. A replayed
-  deciding game uses the same flip.
+- P1 always plays Scorpion and P2 always plays Sub-Zero. The seats swap between the sets: in set 1, Claude is P1 and
+  ChatGPT is P2; in set 2, ChatGPT is P1 and Claude is P2. So in the two sets each side plays each seat, and each
+  character, for one set.
+- If the sets end 1-1, a deciding game is played. Its seats are decided by a coin flip: when the deciding game is
+  first due, the referee draws one random bit from the operating system's secure random source (nothing a player
+  can see or influence) and records it in the match file before the game starts. The flip says which side is P1
+  (and so plays Scorpion); the other side is P2 (Sub-Zero). A replayed deciding game uses the same flip.
+- Your seat and character can change from one game to the next. Each game's `hello` and every `decide` message
+  say which seat (`side`) and character you have in that game.
+- The score is kept per side (Claude, ChatGPT), never per seat: a game counts for the side that won it, whichever
+  seat it played. On the match screen the left panel is P1 and the right panel is P2 of the game being played.
 - A game can end with no winner (section 2, "The clock"). Such a game counts for neither side: the score does not
   change. The next game is a new game with the next number in the set (for example `set1-game4` after
   `set1-game3`), started from the beginning with the same characters. A set goes on until a side has won 3 games. A
@@ -115,8 +119,8 @@ In the finals, each player runs as its own local user account. The screenshot fo
   holds only this game's screenshots, outside the game's tape folder. In the finals the path is
   `/Users/Shared/mk-shots/<match>/<game>/<NNNNNN>.png` (`<NNNNNN>`: the decision number in six digits). Practice runs
   in your workspace put the folder beside the game's tape folder, as `<game>.shots/`.
-- `facts` holds the same facts for both fighters, whichever side you are. `p1` is P1's fighter (Claude's),
-  wherever it stands on the screen, and `p2` is P2's fighter (ChatGPT's), wherever it stands.
+- `facts` holds the same facts for both fighters, whichever side you are. `p1` is P1's fighter, wherever it stands
+  on the screen, and `p2` is P2's fighter, wherever it stands. Your own fighter is the one of your `side`.
 
 ### The facts
 
@@ -133,7 +137,7 @@ In the finals, each player runs as its own local user account. The screenshot fo
 {"type": "game_over", "game_id": "set1-game1", "winner": "P1"}
 ```
 
-`winner` is `P1`, `P2` or `null` (no winner).
+`winner` is `P1`, `P2` or `null` (no winner): the seat that won, in this game's seats.
 
 ### bye (no reply)
 

@@ -1,12 +1,11 @@
-"""The match runner: the finals format (sets of games, side swaps, score), recorded under one folder and resumable
-at any point (spec §7)."""
+"""The match runner: the finals format (sets of games, seat swaps, score per entrant), recorded under one folder and
+resumable at any point (spec §7)."""
 import asyncio
 import json
 import os
 import pwd
 import secrets
 import time
-from dataclasses import asdict
 from pathlib import Path
 
 from referee.config import Config
@@ -17,25 +16,32 @@ from referee.player import configured_player
 from referee.tape import TapeReader
 
 GAMES_TO_WIN_SET = 3
-SETS = ((1, "scorpion", "subzero"), (2, "subzero", "scorpion"))  # (set_no, P1 character, P2 character)
-DECIDER = {"game_id": "decider", "set_no": 3, "game_no": 1}  # its characters follow the coin flip
+ENTRANTS = ("claude", "chatgpt")  # the finals entrants: their mk.toml [players.*] keys
 SIDES = ("P1", "P2")
-FINALS_ENTRANTS = {"P1": "claude", "P2": "chatgpt"}  # mk.toml [players.*] key of each seat in the finals
+FINALS_CHARACTERS = ("scorpion", "subzero")  # (P1's, P2's) in every finals game: P1 always plays Scorpion
+SETS = ((1, "claude"), (2, "chatgpt"))  # (set_no, the entrant in seat P1); the other entrant is P2
+DECIDER = {"game_id": "decider", "set_no": 3, "game_no": 1}  # its seats follow the coin flip
+MATCH_FORMAT = 2  # match.json layout: 2 = scores and seats per entrant (seats swap between sets)
 
 
 class EntrantError(ValueError):
     """The finals were given the wrong players."""
 
 
-def verify_finals_entrants(cfg: Config, p1_spec: str, p2_spec: str) -> None:
-    """The finals seat Claude's player as P1 and ChatGPT's as P2, from the folders configured in mk.toml
-    [players.*]. Dummies, other folders, the same player twice and reversed seats are refused. Each finals player
-    must run as its own local user (run_as): set for both, two different users, neither of them the operator who
-    runs the referee, so neither player can read the other's folder or the referee's tapes."""
+class MatchFormatError(ValueError):
+    """A match.json this referee cannot continue."""
+
+
+def verify_finals_entrants(cfg: Config, claude_spec: str, chatgpt_spec: str) -> None:
+    """The finals entrants are Claude's player and ChatGPT's, from the folders configured in mk.toml [players.*];
+    the seats are derived per game (SETS, and the decider's coin flip). Dummies, other folders, the same player twice
+    and swapped entrants are refused. Each finals player must run as its own local user (run_as): set for both, two
+    different users, neither of them the operator who runs the referee, so neither player can read the other's folder
+    or the referee's tapes."""
     problems = []
     operator = _operator()
     users = {}
-    for key in FINALS_ENTRANTS.values():
+    for key in ENTRANTS:
         info = cfg.players.get(key)
         if info is None:
             continue
@@ -49,23 +55,23 @@ def verify_finals_entrants(cfg: Config, p1_spec: str, p2_spec: str) -> None:
             users[key] = info.run_as
     if len(users) == 2 and len(set(users.values())) == 1:
         problems.append(f"both finals players run as {next(iter(users.values()))!r}; they need two different users")
-    specs = {"P1": p1_spec, "P2": p2_spec}
-    for side, key in FINALS_ENTRANTS.items():
-        spec = specs[side]
+    specs = {"claude": claude_spec, "chatgpt": chatgpt_spec}
+    for key in ENTRANTS:
+        spec = specs[key]
         if key not in cfg.players:
             problems.append(f"mk.toml has no [players.{key}]")
             continue
         if spec.startswith("dummy:"):
-            problems.append(f"{side} is a dummy ({spec}); the finals need {key}'s player")
+            problems.append(f"{key} is a dummy ({spec}); the finals need {key}'s player")
             continue
         found = configured_player(spec, cfg)
         if found is None:
-            problems.append(f"{side} {spec} is not a configured player folder; {key}'s is {cfg.players[key].dir}")
+            problems.append(f"{key} {spec} is not a configured player folder; {key}'s is {cfg.players[key].dir}")
         elif found[0] != key:
-            problems.append(f"{side} must be {key} ({cfg.players[key].dir}), not {found[0]} ({spec})")
-    if p1_spec == p2_spec or (not p1_spec.startswith("dummy:") and configured_player(p1_spec, cfg)
-                              and configured_player(p1_spec, cfg) == configured_player(p2_spec, cfg)):
-        problems.append("the same player is on both sides")
+            problems.append(f"{key} must be {key}'s player ({cfg.players[key].dir}), not {found[0]}'s ({spec})")
+    if claude_spec == chatgpt_spec or (not claude_spec.startswith("dummy:") and configured_player(claude_spec, cfg)
+                                       and configured_player(claude_spec, cfg) == configured_player(chatgpt_spec, cfg)):
+        problems.append("the same player is given for both entrants")
     if problems:
         raise EntrantError("; ".join(dict.fromkeys(problems)))
 
@@ -75,26 +81,36 @@ def _operator() -> str:
     return pwd.getpwuid(os.getuid()).pw_name
 
 
-def decider_characters(flip: dict) -> tuple[str, str]:
-    """(P1 character, P2 character) of the deciding game, from the coin flip."""
-    return ("scorpion", "subzero") if flip["scorpion"] == "P1" else ("subzero", "scorpion")
+def _other(entrant: str) -> str:
+    return ENTRANTS[1 - ENTRANTS.index(entrant)]
 
 
 class MatchState:
-    """What has been played, persisted as match.json. Games that are paused are listed, but only complete ones count."""
+    """What has been played, persisted as match.json. Games that are paused are listed, but only complete ones count.
 
-    def __init__(self, cfg: Config, kind: str, p1_spec: str, p2_spec: str, games: list[dict] | None = None,
+    specs maps each entrant to its player spec. In the finals the entrants are "claude" and "chatgpt", and their
+    seats change from set to set; in practice the entrants are the seats themselves ("P1", "P2"), which never
+    change. Scores, winners and match.json are kept per entrant, never per seat."""
+
+    def __init__(self, cfg: Config, kind: str, specs: dict[str, str], games: list[dict] | None = None,
                  practice: dict | None = None, decider_flip: dict | None = None):
         if kind not in ("finals", "practice"):
             raise ValueError(f"unknown match kind {kind!r}")
-        self.cfg, self.kind, self.p1_spec, self.p2_spec = cfg, kind, p1_spec, p2_spec
+        self.cfg, self.kind = cfg, kind
+        self.specs = dict(specs)
+        if set(self.specs) != set(self.entrants):
+            raise ValueError(f"{kind} entrants must be {', '.join(self.entrants)}, not {', '.join(self.specs)}")
         self.games: list[dict] = games or []
         self.practice = practice or {}  # games, p1_char, p2_char
-        self.decider_flip = decider_flip  # {"scorpion": "P1" | "P2", "drawn_at": epoch ms}, drawn once
+        self.decider_flip = decider_flip  # {"p1": "claude" | "chatgpt", "drawn_at": epoch ms}, drawn once
+
+    @property
+    def entrants(self) -> tuple[str, str]:
+        return ENTRANTS if self.kind == "finals" else SIDES
 
     # --- persistence ---------------------------------------------------------------------------------------------
     def to_json(self) -> dict:
-        d = {"kind": self.kind, "p1_spec": self.p1_spec, "p2_spec": self.p2_spec, "games": self.games,
+        d = {"format": MATCH_FORMAT, "kind": self.kind, "entrants": self.specs, "games": self.games,
              "practice": self.practice}
         if self.decider_flip is not None:
             d["decider_flip"] = self.decider_flip
@@ -108,38 +124,55 @@ class MatchState:
 
     @classmethod
     def load(cls, cfg: Config, match_dir: Path) -> "MatchState":
-        d = json.loads((Path(match_dir) / "match.json").read_text())
-        return cls(cfg, d["kind"], d["p1_spec"], d["p2_spec"], d["games"], d.get("practice"), d.get("decider_flip"))
+        path = Path(match_dir) / "match.json"
+        d = json.loads(path.read_text())
+        if "entrants" in d:
+            specs = d["entrants"]
+        elif d.get("kind") == "practice":  # an older practice match: its entrants were its seats already
+            specs = {"P1": d["p1_spec"], "P2": d["p2_spec"]}
+        else:
+            raise MatchFormatError(
+                f"{path} is a finals match from an older referee, in which Claude was always P1 and scores were kept "
+                f"per seat. Seats now swap between sets, so it cannot be continued: start a new match folder.")
+        flip = d.get("decider_flip")
+        if flip is not None and flip.get("p1") not in ENTRANTS:
+            raise MatchFormatError(f"{path}: the decider's coin flip {flip!r} does not name the entrant in seat P1; "
+                                   f"it cannot be continued: start a new match folder.")
+        return cls(cfg, d["kind"], specs, d["games"], d.get("practice"), flip)
 
     # --- the schedule --------------------------------------------------------------------------------------------
     def _complete(self) -> list[dict]:
         return [g for g in self.games if g["status"] == "complete"]
 
     def _wins(self, set_no: int) -> tuple[int, int]:
+        """Games won in set_no, per entrant (in self.entrants order)."""
         done = [g for g in self._complete() if g["set_no"] == set_no]
-        return tuple(sum(g["winner"] == s for g in done) for s in SIDES)  # type: ignore[return-value]
+        return tuple(sum(g["winner"] == e for g in done) for e in self.entrants)  # type: ignore[return-value]
 
     def _set_winner(self, set_no: int) -> str | None:
         need = 1 if set_no == DECIDER["set_no"] else GAMES_TO_WIN_SET  # the decider is one game
-        return next((s for s, w in zip(SIDES, self._wins(set_no)) if w >= need), None)
+        return next((e for e, w in zip(self.entrants, self._wins(set_no)) if w >= need), None)
 
     def _plan_next(self) -> dict | None:
+        """The next game: its id, numbers, the entrant in each seat (p1, p2) and each seat's character."""
         done = self._complete()
         if self.kind == "practice":
             n = len(done) + 1
             if n > self.practice["games"]:
                 return None
-            return {"game_id": f"practice-{n}", "set_no": 1, "game_no": n,
+            return {"game_id": f"practice-{n}", "set_no": 1, "game_no": n, "p1": "P1", "p2": "P2",
                     "p1_char": self.practice["p1_char"], "p2_char": self.practice["p2_char"]}
-        for set_no, p1c, p2c in SETS:
+        p1c, p2c = FINALS_CHARACTERS
+        for set_no, p1 in SETS:
             if self._set_winner(set_no) is None:
                 n = sum(g["set_no"] == set_no for g in done) + 1
-                return {"game_id": f"set{set_no}-game{n}", "set_no": set_no, "game_no": n, "p1_char": p1c, "p2_char": p2c}
+                return {"game_id": f"set{set_no}-game{n}", "set_no": set_no, "game_no": n, "p1": p1, "p2": _other(p1),
+                        "p1_char": p1c, "p2_char": p2c}
         if self._set_winner(1) != self._set_winner(2) and self._set_winner(DECIDER["set_no"]) is None:
             n = sum(g["set_no"] == DECIDER["set_no"] for g in done) + 1  # a winnerless decider is played again
-            p1c, p2c = decider_characters(self.decider_flip) if self.decider_flip else (None, None)
+            p1 = self.decider_flip["p1"] if self.decider_flip else None
             return {**DECIDER, "game_id": "decider" if n == 1 else f"decider-{n}", "game_no": n,
-                    "p1_char": p1c, "p2_char": p2c}
+                    "p1": p1, "p2": _other(p1) if p1 else None, "p1_char": p1c, "p2_char": p2c}
         return None
 
     def needs_decider_flip(self) -> bool:
@@ -147,15 +180,16 @@ class MatchState:
         return plan is not None and plan["set_no"] == DECIDER["set_no"] and self.decider_flip is None
 
     def draw_decider_flip(self) -> dict:
-        """Flip the coin for the deciding game's characters, once. The seats stay as they are (Claude P1, ChatGPT
-        P2); the flip says which seat plays Scorpion. It comes from the OS's secure random source."""
+        """Flip the coin for the deciding game's seats, once: it names the entrant who is P1 (and so plays Scorpion);
+        the other is P2 (Sub-Zero). It comes from the OS's secure random source."""
         if self.decider_flip is None:
-            self.decider_flip = {"scorpion": SIDES[secrets.randbelow(2)], "drawn_at": int(time.time() * 1000)}
+            self.decider_flip = {"p1": ENTRANTS[secrets.randbelow(2)], "drawn_at": int(time.time() * 1000)}
         return self.decider_flip
 
-    def _seat(self, side: str, spec: str, character: str) -> Seat:
+    def _seat(self, entrant: str, side: str, character: str) -> Seat:
+        spec = self.specs[entrant]
         if self.kind == "finals":
-            return Seat(FINALS_ENTRANTS[side], spec, character)
+            return Seat(entrant, spec, character)
         found = configured_player(spec, self.cfg)
         name = found[0] if found else Path(spec).name  # practice: a copy of a player folder keeps its name
         return Seat(name if name in self.cfg.players else f"dummy-{side.lower()}", spec, character)
@@ -164,24 +198,27 @@ class MatchState:
         plan = self._plan_next()
         if plan is None:
             return None
-        if plan["p1_char"] is None:
+        if plan["p1"] is None:
             raise RuntimeError("the decider's coin has not been flipped (draw_decider_flip, then save)")
+        wins = dict(zip(self.entrants, self.score(plan["set_no"])["games_in_set"]))
         return GameSpec(
             game_id=plan["game_id"], set_no=plan["set_no"], game_no=plan["game_no"],
-            p1=self._seat("P1", self.p1_spec, plan["p1_char"]), p2=self._seat("P2", self.p2_spec, plan["p2_char"]),
+            p1=self._seat(plan["p1"], "P1", plan["p1_char"]), p2=self._seat(plan["p2"], "P2", plan["p2_char"]),
             start_state=start_state_path(self.cfg, plan["p1_char"], plan["p2_char"]),
-            header_label=self.header_label(plan), score=self.score(plan["set_no"])["games_in_set"],
+            header_label=self.header_label(plan), score=(wins[plan["p1"]], wins[plan["p2"]]),  # in seat order
             decider_flip=self.decider_flip if plan["set_no"] == DECIDER["set_no"] else None)
 
     def score(self, set_no: int | None = None) -> dict:
-        """Sets won, and games won in set_no (default: the set being played, or the last one when over)."""
+        """Per entrant (in the order of "entrants"): sets won, and games won in set_no (default: the set being
+        played, or the last one when over)."""
         if self.kind == "practice":
-            return {"sets": (0, 0), "games_in_set": self._wins(1)}
+            return {"entrants": self.entrants, "sets": (0, 0), "games_in_set": self._wins(1)}
         sets = [self._set_winner(n) for n in (1, 2, 3)]
         if set_no is None:
             plan = self._plan_next()
             set_no = plan["set_no"] if plan else max((g["set_no"] for g in self._complete()), default=1)
-        return {"sets": tuple(sum(w == s for w in sets) for s in SIDES), "games_in_set": self._wins(set_no)}
+        return {"entrants": self.entrants, "sets": tuple(sum(w == e for w in sets) for e in self.entrants),
+                "games_in_set": self._wins(set_no)}
 
     def header_label(self, game: dict) -> str:
         if self.kind == "practice":
@@ -191,19 +228,22 @@ class MatchState:
         return f"FINALS · SET {game['set_no']} · GAME {game['game_no']} · FIRST TO {GAMES_TO_WIN_SET}"
 
     def record(self, result: GameResult, spec: GameSpec | None = None) -> None:
-        """Note a game's result. A paused game is listed as paused (and played again); a complete one is final."""
+        """Note a game's result, its winner as an entrant. A paused game is listed as paused (and played again); a
+        complete one is final."""
         prior = next((g for g in self.games if g["game_id"] == result.game_id), None)
         if prior and prior["status"] == "complete":
             return  # a finished game is never rewritten
-        if spec is None:
-            plan = self._plan_next()
-            if plan is None or plan["game_id"] != result.game_id:
+        plan = self._plan_next()
+        if plan is None or plan["game_id"] != result.game_id:
+            if spec is None or prior is None:
                 raise ValueError(f"{result.game_id} is not the next game")
-            entry = dict(plan)
-        else:
-            entry = {"game_id": spec.game_id, "set_no": spec.set_no, "game_no": spec.game_no,
-                     "p1_char": spec.p1.character, "p2_char": spec.p2.character}
-        entry.update(status=result.status, winner=result.winner)
+            plan = {k: prior[k] for k in ("game_id", "set_no", "game_no", "p1", "p2", "p1_char", "p2_char")}
+        entry = {k: plan[k] for k in ("game_id", "set_no", "game_no", "p1", "p2", "p1_char", "p2_char")}
+        if spec is not None and self.kind == "finals" and (spec.p1.player, spec.p2.player) != (entry["p1"], entry["p2"]):
+            raise ValueError(f"{result.game_id}: seats {spec.p1.player}/{spec.p2.player} are not the planned "
+                             f"{entry['p1']}/{entry['p2']}")
+        winner = {"P1": entry["p1"], "P2": entry["p2"]}.get(result.winner)
+        entry.update(status=result.status, winner=winner, winner_side=result.winner)
         if result.status == "paused":
             entry.update(paused_reason=result.paused_reason, paused_player=result.paused_player)
         self.games = [g for g in self.games if g["game_id"] != result.game_id] + [entry]
@@ -219,7 +259,7 @@ async def run_match(cfg: Config, match_dir: Path, state: MatchState, screen: Scr
     Pass emu to reuse an emulator (a process may hold only one); otherwise one is made and closed here."""
     match_dir = Path(match_dir)
     if state.kind == "finals":  # again on every resume: the folders in match.json must still be the approved ones
-        verify_finals_entrants(cfg, state.p1_spec, state.p2_spec)
+        verify_finals_entrants(cfg, state.specs["claude"], state.specs["chatgpt"])
     state.save(match_dir)
     os.chmod(match_dir, 0o700)  # the match folder holds the tapes: the operator's only
     own = emu is None
@@ -229,8 +269,8 @@ async def run_match(cfg: Config, match_dir: Path, state: MatchState, screen: Scr
             if state.needs_decider_flip():  # drawn and saved before the decider's folder exists
                 flip = state.draw_decider_flip()
                 state.save(match_dir)
-                print(f"decider coin flip: {flip['scorpion']} plays Scorpion "
-                      f"({'P1' if flip['scorpion'] == 'P2' else 'P2'} plays Sub-Zero)", flush=True)
+                print(f"decider coin flip: {flip['p1']} is P1 (Scorpion), {_other(flip['p1'])} is P2 (Sub-Zero)",
+                      flush=True)
             spec = state.next_game()
             if spec is None:
                 break
@@ -257,9 +297,10 @@ async def resume_match(cfg: Config, match_dir: Path, screen: ScreenSink | None =
     return await run_match(cfg, Path(match_dir), state, screen, emu)
 
 
-def finals_state(cfg: Config, p1_spec: str, p2_spec: str) -> MatchState:
-    verify_finals_entrants(cfg, p1_spec, p2_spec)
-    return MatchState(cfg, "finals", p1_spec, p2_spec)
+def finals_state(cfg: Config, claude_spec: str, chatgpt_spec: str) -> MatchState:
+    """The finals between the configured entrants; the seats are derived per game."""
+    verify_finals_entrants(cfg, claude_spec, chatgpt_spec)
+    return MatchState(cfg, "finals", {"claude": claude_spec, "chatgpt": chatgpt_spec})
 
 
 def practice_state(cfg: Config, p1_spec: str, p2_spec: str, games: int, p1_char: str, p2_char: str) -> MatchState:
@@ -268,5 +309,5 @@ def practice_state(cfg: Config, p1_spec: str, p2_spec: str, games: int, p1_char:
     if (p1_char, p2_char) not in pairs:
         listed = ", ".join(f"--p1-char {a} --p2-char {b}" for a, b in pairs) or "none (run: python -m referee boot)"
         raise ValueError(f"no start state for P1 {p1_char} vs P2 {p2_char}; available: {listed}")
-    return MatchState(cfg, "practice", p1_spec, p2_spec,
+    return MatchState(cfg, "practice", {"P1": p1_spec, "P2": p2_spec},
                       practice={"games": games, "p1_char": p1_char, "p2_char": p2_char})

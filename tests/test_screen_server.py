@@ -193,3 +193,28 @@ def test_game_started_builds_a_model_for_the_game(tmp_path):
         assert s["panels"]["right"]["model"] == "m" and s["panels"]["right"]["games_won"] == 2
     finally:
         p.close()
+
+
+def test_the_left_panel_is_each_game_s_p1_as_the_seats_swap(tmp_path):
+    import dataclasses
+
+    from referee.config import load_config
+    from referee.game import GameResult
+    from referee.match import finals_state
+
+    cfg = load_config()
+    players = {k: dataclasses.replace(p, dir=cfg.root / "players" / k, run_as=f"mk{k}") for k, p in cfg.players.items()}
+    s = finals_state(dataclasses.replace(cfg, players=players), "players/claude", "players/chatgpt")
+    p = publisher(tmp_path)
+    p.players = cfg.players
+    try:
+        for _ in range(3):  # Claude (P1) wins set 1
+            g = s.next_game()
+            s.record(GameResult(g.game_id, "complete", "P1", ["P1", "P1"], 1, None, None), g)
+        g = s.next_game()
+        p.game_started(g)
+        st = p.model.state()["panels"]
+        assert (st["left"]["ai"], st["left"]["side"], st["left"]["character"]) == (cfg.players["chatgpt"].ai, "P1", "scorpion")
+        assert (st["right"]["ai"], st["right"]["side"], st["right"]["games_won"]) == (cfg.players["claude"].ai, "P2", 0)
+    finally:
+        p.close()

@@ -69,7 +69,8 @@ def test_runbook_runs_the_approved_players_as_their_own_users():
     cfg = load_config()
     runs = [l for l in runbook.splitlines() if "-m referee practice" in l or "-m referee match" in l]
     for l in runs:  # steps 4 and 7 give exactly the folders mk.toml approves (and runs as run_as)
-        assert f"--p1 {cfg.players['claude'].dir} --p2 {cfg.players['chatgpt'].dir}" in l, l
+        flags = ("--claude", "--chatgpt") if "-m referee match" in l else ("--p1", "--p2")
+        assert f"{flags[0]} {cfg.players['claude'].dir} {flags[1]} {cfg.players['chatgpt'].dir}" in l, l
     assert cfg.players["claude"].run_as == "mkclaude" and cfg.players["chatgpt"].run_as == "mkchatgpt"
     assert "/Users/Shared/mk-shots" in runbook and "run_as" in runbook
     script = (REPO / "ops" / "setup-player-users.sh").read_text()
@@ -92,13 +93,25 @@ def test_rules_publish_the_audit_fixes():
         "`bye` without `game_over`",
         "starts again from 0 at each new game",  # streaks
         "`last_retained_decision`", "screenshots of voided decisions are deleted",  # rollback
-        "coin flip", "Claude stays P1 and ChatGPT stays P2", "`decider-2`",  # decider
+        "coin flip", "`decider-2`",  # decider
         "both fighters at full health",  # tied clock
         "--p1-char subzero --p2-char scorpion", "no mirror matches",  # practice pairings
         "`dummy:tape:tapes/training/<GAME>:<P1|P2>`",  # training tapes allowed
     ]:
         assert s in RULES, s
     assert "with set 1's characters" not in RULES  # the old fixed decider rule is gone
+
+
+def test_rules_publish_the_seat_swap():
+    flat = " ".join(RULES.split())
+    for s in ["P1 always plays Scorpion and P2 always plays Sub-Zero", "in set 1, Claude is P1 and ChatGPT is P2",
+              "in set 2, ChatGPT is P1 and Claude is P2", "The flip says which side is P1 (and so plays Scorpion)",
+              "Your seat and character can change from one game to the next", "never per seat"]:
+        assert s in flat, s
+    for gone in ["Claude is always P1", "Claude stays P1", "(Claude's)", "(ChatGPT's)"]:
+        assert gone not in flat, gone
+    brief = (REPO / "rules" / "BRIEF-player.md").read_text()
+    assert "either seat" in brief and "can change from one game to the next" in brief
 
 
 def test_rules_example_screenshot_path_is_the_finals_layout():

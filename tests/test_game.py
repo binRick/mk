@@ -64,6 +64,7 @@ def test_random_vs_idle_completes(completed_game):
     assert r.status == "complete" and r.winner in ("P1", "P2") and len(r.rounds) >= 2
     assert r.rounds.count(r.winner) == 2 and r.paused_reason is None and r.paused_player is None
     assert TapeReader(game_dir).result()["winner"] == r.winner
+    assert TapeReader(game_dir).result()["winner_player"] == {"P1": "dummy-p1", "P2": "dummy-p2"}[r.winner]
     assert r.decisions == len(effective_decisions(game_dir)) > 0
 
 

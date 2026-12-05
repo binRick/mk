@@ -54,6 +54,7 @@ class GameResult:
     decisions: int  # completed decisions on the tape (after any rollback)
     paused_reason: str | None
     paused_player: str | None  # "P1", "P2", "P1,P2", or None when no player is to blame
+    winner_player: str | None = None  # the winning seat's player ("claude", "chatgpt", a dummy label), or None
 
 
 class ScreenSink(Protocol):
@@ -384,7 +385,8 @@ class _Game:
             return self._down(self.d, lost)
         winner = self.rounds.winner
         await asyncio.gather(*(p.notify(protocol.game_over(self.spec.game_id, winner)) for p in self.players.values()))
-        result = GameResult(self.spec.game_id, "complete", winner, list(self.rounds.won), self.d, None, None)
+        result = GameResult(self.spec.game_id, "complete", winner, list(self.rounds.won), self.d, None, None,
+                            self.seats[winner].player if winner else None)
         self.tape.write_result(asdict(result))
         self.tape.prune_states()
         return result
