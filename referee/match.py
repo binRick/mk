@@ -3,6 +3,7 @@ at any point (spec §7)."""
 import asyncio
 import json
 import os
+import pwd
 import secrets
 import time
 from dataclasses import asdict
@@ -28,8 +29,26 @@ class EntrantError(ValueError):
 
 def verify_finals_entrants(cfg: Config, p1_spec: str, p2_spec: str) -> None:
     """The finals seat Claude's player as P1 and ChatGPT's as P2, from the folders configured in mk.toml
-    [players.*]. Dummies, other folders, the same player twice and reversed seats are refused."""
+    [players.*]. Dummies, other folders, the same player twice and reversed seats are refused. Each finals player
+    must run as its own local user (run_as): set for both, two different users, neither of them the operator who
+    runs the referee, so neither player can read the other's folder or the referee's tapes."""
     problems = []
+    operator = _operator()
+    users = {}
+    for key in FINALS_ENTRANTS.values():
+        info = cfg.players.get(key)
+        if info is None:
+            continue
+        if not info.run_as:
+            problems.append(f"[players.{key}] has no run_as; the finals need each player on its own user "
+                            f"(rules/RUNBOOK.md)")
+        elif info.run_as == operator:
+            problems.append(f"[players.{key}] run_as is {info.run_as!r}, the operator's own user; "
+                            f"the finals need a separate user")
+        else:
+            users[key] = info.run_as
+    if len(users) == 2 and len(set(users.values())) == 1:
+        problems.append(f"both finals players run as {next(iter(users.values()))!r}; they need two different users")
     specs = {"P1": p1_spec, "P2": p2_spec}
     for side, key in FINALS_ENTRANTS.items():
         spec = specs[side]
@@ -49,6 +68,11 @@ def verify_finals_entrants(cfg: Config, p1_spec: str, p2_spec: str) -> None:
         problems.append("the same player is on both sides")
     if problems:
         raise EntrantError("; ".join(dict.fromkeys(problems)))
+
+
+def _operator() -> str:
+    """The user running the referee."""
+    return pwd.getpwuid(os.getuid()).pw_name
 
 
 def decider_characters(flip: dict) -> tuple[str, str]:

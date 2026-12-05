@@ -18,7 +18,7 @@ from referee.menus import start_state_path
 def finals_cfg():
     """mk.toml with the approved entrants in this repo's players/ folders (the real one names the player users')."""
     cfg = load_config()
-    players = {k: dataclasses.replace(p, dir=cfg.root / "players" / k, run_as=None) for k, p in cfg.players.items()}
+    players = {k: dataclasses.replace(p, dir=cfg.root / "players" / k, run_as=f"mk{k}") for k, p in cfg.players.items()}
     return dataclasses.replace(cfg, players=players)
 
 
@@ -205,6 +205,29 @@ def test_decider_meta_records_the_flip(cfg):
 def test_finals_refuse_wrong_entrants(p1, p2, message):
     with pytest.raises(EntrantError, match=message):
         finals_state(finals_cfg(), p1, p2)
+
+
+def _run_as(cfg, claude, chatgpt):
+    players = {**cfg.players, "claude": dataclasses.replace(cfg.players["claude"], run_as=claude),
+               "chatgpt": dataclasses.replace(cfg.players["chatgpt"], run_as=chatgpt)}
+    return dataclasses.replace(cfg, players=players)
+
+
+@pytest.mark.parametrize("claude, chatgpt, message", [
+    (None, "mkchatgpt", r"\[players.claude\] has no run_as"),
+    ("mkclaude", None, r"\[players.chatgpt\] has no run_as"),
+    ("mkplayer", "mkplayer", "two different users"),
+    ("OPERATOR", "mkchatgpt", "operator's own user"),
+    ("mkclaude", "OPERATOR", "operator's own user"),
+])
+def test_finals_need_each_player_on_its_own_user(tmp_path, claude, chatgpt, message):
+    me = match_mod._operator()
+    cfg = _run_as(finals_cfg(), *(me if u == "OPERATOR" else u for u in (claude, chatgpt)))
+    with pytest.raises(EntrantError, match=message):
+        finals_state(cfg, "players/claude", "players/chatgpt")
+    finals().save(tmp_path)
+    with pytest.raises(EntrantError, match=message):  # resuming is refused the same way
+        asyncio.run(resume_match(cfg, tmp_path, emu=object()))
 
 
 def test_finals_entrants_are_the_configured_players():
