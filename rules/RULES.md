@@ -89,7 +89,7 @@ In the finals, each player runs as its own local user account. The screenshot fo
 ```json
 {"type": "decide", "decision": 6, "attempt": 1, "last_retained_decision": 0, "game_id": "set1-game1", "set": 1,
  "game": 1, "round": 1,
- "side": "P1", "character": "scorpion", "screenshot": "/absolute/path/to/set1-game1.shots/000006.png",
+ "side": "P1", "character": "scorpion", "screenshot": "/Users/Shared/mk-shots/finals-1/set1-game1/000006.png",
  "facts": {"timer": 87, "phase": "fighting",
            "p1": {"health": 161, "x": 197, "y": 86, "rounds_won": 0, "character": "scorpion"},
            "p2": {"health": 150, "x": 312, "y": 86, "rounds_won": 0, "character": "subzero"}}}
@@ -102,7 +102,9 @@ In the finals, each player runs as its own local user account. The screenshot fo
   `last_retained_decision` is the decision this attempt went on from (0 in attempt 1). Decisions numbered above it
   in earlier attempts were voided: the game was rolled back, and those numbers are used again.
 - `screenshot` is the absolute path of a PNG file of the frozen frame. Read it from disk. It is in a folder that
-  holds only this game's screenshots, outside the game's tape folder.
+  holds only this game's screenshots, outside the game's tape folder. In the finals the path is
+  `/Users/Shared/mk-shots/<match>/<game>/<NNNNNN>.png` (`<NNNNNN>`: the decision number in six digits). Practice runs
+  in your workspace put the folder beside the game's tape folder, as `<game>.shots/`.
 - `facts` holds the same facts for both fighters, whichever side you are. `p1` is the left-hand side's
   fighter (Claude's) and `p2` is ChatGPT's.
 

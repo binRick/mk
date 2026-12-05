@@ -101,6 +101,18 @@ def test_rules_publish_the_audit_fixes():
     assert "with set 1's characters" not in RULES  # the old fixed decider rule is gone
 
 
+def test_rules_example_screenshot_path_is_the_finals_layout():
+    import re
+
+    from referee.tape import shots_dir
+
+    example = re.search(r'"screenshot": "([^"]+)"', RULES).group(1)
+    root = Path("/Users/Shared/mk-shots")
+    expected = shots_dir(Path("/anywhere/finals-1/set1-game1"), root) / f"{6:06d}.png"
+    assert Path(example) == expected
+    assert "`/Users/Shared/mk-shots/<match>/<game>/<NNNNNN>.png`" in RULES
+
+
 def test_rules_name_the_tape_files_players_must_not_read():
     section7 = RULES.split("## 7.")[1].split("## 8.")[0]
     assert "`records.jsonl`" in section7 and "`logs/`" in section7
