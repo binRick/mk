@@ -1,0 +1,73 @@
+import asyncio
+import json
+
+import pytest
+
+from referee.game import GameSpec, Seat, run_game
+from referee.menus import start_state_path
+from referee.tape import TapeReader
+from replay.rerun import rerun, verify
+
+pytestmark = pytest.mark.rom
+
+
+def _spec(cfg, p2: str) -> GameSpec:
+    path = start_state_path(cfg, "scorpion", "subzero")
+    if not path.exists():
+        pytest.skip(f"{path.name} missing (make it with: uv run python -m referee boot)")
+    return GameSpec("replay-game", 1, 1, Seat("dummy-p1", "dummy:random:1", "scorpion"),
+                    Seat("dummy-p2", p2, "subzero"), path, "TEST", (0, 0))
+
+
+@pytest.fixture(scope="module")
+def recorded_game(emu, cfg, tmp_path_factory):
+    """A short game: random vs random:2 style play until P2 exits at decision 30 (the game pauses)."""
+    d = tmp_path_factory.mktemp("recorded")
+    asyncio.run(run_game(emu, _spec(cfg, "dummy:crash:30"), cfg, d))
+    return d
+
+
+@pytest.fixture(scope="module")
+def paused_then_resumed_game(emu, cfg, tmp_path_factory):
+    d = tmp_path_factory.mktemp("resumed")
+    first = asyncio.run(run_game(emu, _spec(cfg, "dummy:crash:6"), cfg, d))
+    assert first.status == "paused"
+    asyncio.run(run_game(emu, _spec(cfg, "dummy:crash:12"), cfg, d, resume=True))
+    return d
+
+
+def _decision(game_dir, n: int) -> dict:
+    return next(r for r in TapeReader(game_dir).effective_records() if r["type"] == "decision" and r["decision"] == n)
+
+
+def test_replay_matches_live(emu, cfg, recorded_game):
+    rep = verify(recorded_game, cfg, emu)
+    assert rep.ok and rep.mismatch is None and rep.decisions > 5 and rep.frames >= rep.decisions * 12
+
+
+def test_tampered_tape_detected(emu, cfg, recorded_game, tmp_path):
+    import shutil
+
+    tampered = tmp_path / "tampered"
+    shutil.copytree(recorded_game, tampered)
+    path = tampered / "records.jsonl"
+    recs = [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
+    target = next(r for r in recs if r["type"] == "decision" and r["decision"] == 5)
+    target["applied"]["P1"] = [["HK", "left"] for _ in target["applied"]["P1"]]  # a different move than was played
+    path.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    rep = verify(tampered, cfg, emu)
+    assert not rep.ok and rep.mismatch.frame_n >= target["frame_start"] + 1
+
+
+def test_replay_honours_rollback(emu, cfg, paused_then_resumed_game):
+    kinds = [json.loads(l)["type"] for l in (paused_then_resumed_game / "records.jsonl").read_text().splitlines()]
+    assert "rollback" in kinds and "resume" in kinds
+    assert verify(paused_then_resumed_game, cfg, emu).ok
+
+
+def test_replay_states_carry_sentences(emu, cfg, recorded_game):
+    frames = list(rerun(recorded_game, cfg, emu))
+    s = frames[-1].state
+    assert s["mode"] == "replay" and s["tape"]["decisions_total"] > 0 and s["panels"]["left"]["current"]["say"]
+    assert all(f.png and f.audio and len(f.audio) % 4 == 0 for f in frames)
+    assert [f.n for f in frames] == list(range(frames[0].n, frames[0].n + len(frames)))
