@@ -20,10 +20,15 @@ def hello(player: str, side: str, character: str, cfg: Config) -> dict:
 
 
 def decide(decision: int, game_id: str, set_no: int, game_no: int, round_no: int, side: str,
-           character: str, screenshot: Path, facts: Facts) -> dict:
+           character: str, screenshot: Path, facts: Facts, *, attempt: int = 1,
+           last_retained_decision: int = 0) -> dict:
+    """attempt: 1, plus one for each resume of this game. last_retained_decision: the decision the attempt went on
+    from; decisions numbered above it in earlier attempts were voided by a rollback."""
     return {
         "type": "decide",
         "decision": decision,
+        "attempt": attempt,
+        "last_retained_decision": last_retained_decision,
         "game_id": game_id,
         "set": set_no,
         "game": game_no,

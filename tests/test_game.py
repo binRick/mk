@@ -84,7 +84,7 @@ async def test_tied_time_out_ends_the_game_with_no_winner(emu, cfg, tmp_path, ch
 
     sent = []
     real = protocol.decide
-    monkeypatch.setattr(protocol, "decide", lambda *a: sent.append(real(*a)) or sent[-1])
+    monkeypatch.setattr(protocol, "decide", lambda *a, **kw: sent.append(real(*a, **kw)) or sent[-1])
     r = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg, chars), cfg, tmp_path)
     assert r.status == "complete" and r.winner is None and r.rounds == []
     assert TapeReader(tmp_path).result()["winner"] is None
@@ -149,12 +149,15 @@ async def test_players_get_screenshots_outside_the_tape(emu, cfg, tmp_path, monk
 
     sent = []
     real = protocol.decide
-    monkeypatch.setattr(protocol, "decide", lambda *a: sent.append(real(*a)) or sent[-1])
+    monkeypatch.setattr(protocol, "decide", lambda *a, **kw: sent.append(real(*a, **kw)) or sent[-1])
     game_dir = tmp_path / "g"
     await run_game(emu, spec("dummy:random:1", "dummy:crash:4", cfg), cfg, game_dir)
     paths = {Path(m["screenshot"]) for m in sent}
-    assert paths and all(p.exists() and p.parent == tmp_path / "g.shots" for p in paths)
+    assert paths and all(p.parent == tmp_path / "g.shots" for p in paths)
     assert all(not p.is_relative_to(game_dir) for p in paths)
+    kept = {p for p in paths if p.exists()}  # decision 4 found P2 down: it was voided and its screenshot deleted
+    assert {p.name for p in paths - kept} == {"000004.png"} and len(kept) == 3
+    assert (game_dir / "frames" / "000004.png").exists()  # the tape keeps it as evidence
     assert all(f.suffix == ".png" and f.is_file() for f in (tmp_path / "g.shots").iterdir())
     for d in effective_decisions(game_dir):  # the tape's own copy is the same picture
         assert (game_dir / d["screenshot"]).read_bytes() == (tmp_path / "g.shots" / f"{d['decision']:06d}.png").read_bytes()
@@ -235,6 +238,67 @@ async def test_stuck_game_pauses(emu, cfg, tmp_path, monkeypatch):
     r = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path)
     assert r.status == "paused" and r.paused_reason == "stuck" and r.paused_player is None
     assert records(tmp_path)[-1] == {"type": "pause", "reason": "stuck", "player": None}
+
+
+async def test_exit_after_the_last_answer_is_down_before_scoring(emu, cfg, tmp_path):
+    """The tied time-out game ends after a known number of decisions. P2 answers the last one and exits: the game is
+    not scored; P2 is down and the game rolls back to that last decision, as for any down. Resumed, it is scored."""
+    first = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path / "a")
+    last = first.decisions
+    r = await run_game(emu, spec("dummy:idle", f"dummy:quit:{last}", cfg), cfg, tmp_path / "b")
+    assert r.status == "paused" and r.paused_player == "P2" and "exit:0" in r.paused_reason
+    assert rollback_record(tmp_path / "b")["to_decision"] == last and r.decisions == last
+    assert TapeReader(tmp_path / "b").result() is None
+    again = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg), cfg, tmp_path / "b", resume=True)
+    assert again.status == "complete" and again.winner is None and again.decisions == last
+
+
+async def test_resume_keeps_the_failure_streak(emu, cfg, tmp_path):
+    """P2 is broken every time; P1 crashes at decision 3 with P2 two failures into its streak (down after 4). After
+    the resume, P2's streak goes on from the retained decisions: it is down at decision 4, not 6."""
+    four = dataclasses.replace(cfg, down_after_failures=4)
+    r = await run_game(emu, spec("dummy:crash:3", "dummy:broken", four), four, tmp_path)
+    assert r.paused_player == "P1" and rollback_record(tmp_path)["to_decision"] == 2
+    r = await run_game(emu, spec("dummy:idle", "dummy:broken", four), four, tmp_path, resume=True)
+    assert r.status == "paused" and r.paused_player == "P2" and "4 failed answers" in r.paused_reason
+    assert records(tmp_path)[-1]["decision"] == 4 and rollback_record(tmp_path)["to_decision"] == 0
+
+
+async def test_rollback_voids_screenshots_and_counts_attempts(emu, cfg, tmp_path, monkeypatch):
+    from referee import protocol
+
+    sent = []
+    real = protocol.decide
+    monkeypatch.setattr(protocol, "decide", lambda *a, **kw: sent.append(real(*a, **kw)) or sent[-1])
+    game_dir = tmp_path / "g"
+    await run_game(emu, spec("dummy:idle", "dummy:crash:4", cfg), cfg, game_dir)
+    assert {(m["decision"], m["attempt"], m["last_retained_decision"]) for m in sent} == {(d, 1, 0) for d in (1, 2, 3, 4)}
+    shots = tmp_path / "g.shots"
+    assert sorted(p.name for p in shots.iterdir()) == ["000001.png", "000002.png", "000003.png"]
+    sent.clear()
+    await run_game(emu, spec("dummy:idle", "dummy:crash:6", cfg), cfg, game_dir, resume=True)
+    assert sorted({(m["decision"], m["attempt"], m["last_retained_decision"]) for m in sent}) == [(4, 2, 3), (5, 2, 3), (6, 2, 3)]
+    assert sorted(p.name for p in shots.iterdir())[-1] == "000005.png"
+    sent.clear()
+    await run_game(emu, spec("dummy:idle", "dummy:crash:6", cfg), cfg, game_dir, resume=True)
+    assert sent[0]["attempt"] == 3 and sent[0]["last_retained_decision"] == 5
+    resumes = of_type(game_dir, "resume")
+    assert [(x["attempt"], x["last_retained_decision"]) for x in resumes] == [(2, 3), (3, 5)]
+    assert {d["attempt"] for d in effective_decisions(game_dir)} == {1, 2}
+
+
+async def test_shots_root_is_readable_and_the_tape_is_private(emu, cfg, tmp_path):
+    root = tmp_path / "shots"
+    c = dataclasses.replace(cfg, shots_root=root)
+    game_dir = tmp_path / "finals-x" / "set1-game1"
+    await run_game(emu, spec("dummy:idle", "dummy:crash:3", c), c, game_dir)
+    folder = root / "finals-x" / "set1-game1"
+    assert sorted(p.name for p in folder.iterdir()) == ["000001.png", "000002.png"]
+    for d in (root, root / "finals-x", folder):
+        assert d.stat().st_mode & 0o777 == 0o755, d
+    assert all(p.stat().st_mode & 0o777 == 0o644 for p in folder.iterdir())
+    assert game_dir.stat().st_mode & 0o777 == 0o700
+    assert not (tmp_path / "finals-x" / "set1-game1.shots").exists()
 
 
 class RecordingScreen:

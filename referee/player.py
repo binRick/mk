@@ -25,8 +25,8 @@ from referee.buttons import Reply, validate_reply
 from referee.config import Config
 
 DOWN_ERRORS = frozenset({"usage_limit", "auth", "unavailable"})
-DUMMY_ARG = {"random": "--seed", "slow": "--seconds", "crash": "--at", "broken": "--n"}
-DUMMY_KINDS = ("idle", "random", "slow", "broken", "crash", "noisy", "flood", "down", "tape")
+DUMMY_ARG = {"random": "--seed", "slow": "--seconds", "crash": "--at", "quit": "--at", "broken": "--n"}
+DUMMY_KINDS = ("idle", "random", "slow", "broken", "crash", "quit", "noisy", "flood", "down", "tape")
 MAX_LINE_BYTES = 64 * 1024  # longest stdout line, not counting its LF; a longer line is broken
 READ_CHUNK = 64 * 1024
 INBOX_MAX = 2000  # received stdout lines not yet looked at; past this, lines are dropped (and counted)

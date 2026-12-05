@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import logging
+import os
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -12,13 +13,14 @@ from referee.buttons import GAME_BUTTONS
 from referee.config import Config
 from referee.emulator import Emulator
 from referee.facts import ROUNDS_TO_WIN_GAME, Facts, Phase, accepts_input, read_facts
-from referee.player import Answer, PlayerDown, PlayerProcess, player_command
+from referee.player import Answer, PlayerDown, PlayerProcess, player_command, player_run_as, run_as_cleanup
 from referee.screen_state import tape_real_time_ms
 from referee.tape import TapeReader, TapeWriter, shots_dir
 
 SIDES = ("P1", "P2")
 MAX_SKIP_FRAMES = 600  # most frames in one skip record
 MAX_GAME_FRAMES = 30000  # a game that runs this long without ending pauses as "stuck"
+SCORING_SETTLE_S = 0.2  # before a game is scored, time for a player's exit to be noticed
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +65,17 @@ class ScreenSink(Protocol):
     def frame(self, n: int, png: bytes, frame_index: int, holding: dict[str, set]) -> None: ...
 
     def skipped(self, n: int, png: bytes) -> None: ...
+
+
+def _make_readable_dirs(folder: Path, root: Path | None) -> None:
+    """Create folder (and its parents up to root) as 755 folders. Folders of other users are left alone."""
+    folder.mkdir(parents=True, exist_ok=True)
+    top = root if root is not None else folder
+    for d in [folder, *folder.parents]:
+        if d.stat().st_uid == os.getuid():
+            os.chmod(d, 0o755)
+        if d == top or d == d.parent:
+            break
 
 
 def _wall_ms() -> int:
@@ -131,8 +144,10 @@ class _Game:
         self.rounds = _Rounds()
         self.round_no = 0  # the round being played: counts round starts (INTRO -> FIGHTING), drawn rounds too
         self._intro_seen = False
-        self.failures = dict.fromkeys(SIDES, 0)  # failed answers in a row, per side
+        self.failures = dict.fromkeys(SIDES, 0)  # failed answers in a row, per side (reset at each new game)
         self.d = 0  # last completed decision
+        self.attempt = 1  # 1, then one more for each resume (after a pause, a down or a crash of the referee)
+        self.retained = 0  # the last decision kept from earlier attempts: later decision numbers were voided
         self.first_frame = 0  # frame_count of the start state
         self.tape: TapeWriter | None = None
         self.real_time_ms = 0  # REAL TIME this game had before a resume
@@ -147,7 +162,8 @@ class _Game:
         n = self.cfg.frames_per_decision
         self.players = {
             side: PlayerProcess(seat.player, side, *self.commands[side], self.dir / "logs" / f"{side}.log",
-                                frames_per_decision=n, say_max_chars=self.cfg.say_max_chars)
+                                frames_per_decision=n, say_max_chars=self.cfg.say_max_chars,
+                                cleanup=self._cleanup(seat))
             for side, seat in self.seats.items()
         }
         try:
@@ -178,23 +194,34 @@ class _Game:
                 if r["type"] == "decision":
                     self.rounds.see(r["facts"]["p1"]["rounds_won"], r["facts"]["p2"]["rounds_won"])
                     self.round_no = r.get("round", len(self.rounds.won) + 1)
+                    for s, a in r["answers"].items():  # the failure streaks still count after a resume
+                        self.failures[s] = 0 if a["status"] == "ok" else self.failures[s] + 1
             self.emu.load_state(reader.start_state())
             self.first_frame = self.emu.frame_count
             self.emu.load_state(state)
             self.tape = TapeWriter(self.dir, reader.meta)
             # Anything after the last completed decision (a skip, a pause) is void: the game goes on from its state.
             self.tape.append({"type": "rollback", "to_decision": self.d, "reason": "resume"})
-            self.tape.append({"type": "resume", "wall": _wall_ms()})
+            self.attempt = 1 + sum(r["type"] == "resume" for r in reader._raw_records()) + 1
+            self.retained = self.d
+            self.tape.append({"type": "resume", "wall": _wall_ms(), "attempt": self.attempt,
+                              "last_retained_decision": self.d})
+            self._void_shots(self.d)
             return
         if (self.dir / "meta.json").exists():
             raise FileExistsError(f"{self.dir} already holds a tape (resume it instead)")
         start = Path(self.spec.start_state).read_bytes()
         self.tape = TapeWriter(self.dir, _meta(self.spec, self.cfg, self.emu), start_state=start)
+        self._void_shots(0)  # a shots folder left by an older match of the same name
         self.emu.load_state(start)
         self.first_frame = self.emu.frame_count
 
     async def _loop(self) -> GameResult:
         while True:
+            await asyncio.sleep(0)  # lets the players' exit watchers run between decisions and skips
+            lost = self._lost()
+            if lost:
+                return self._down(self.d, lost)
             f = read_facts(self.emu.ram())
             self.rounds.see(f.p1.rounds_won, f.p2.rounds_won)
             self._see_phase(f.phase)
@@ -240,7 +267,8 @@ class _Game:
         wall_asked = _wall_ms()
         self._show("asked", d, wall_asked)
         messages = {s: protocol.decide(d, self.spec.game_id, self.spec.set_no, self.spec.game_no,
-                                       self.round_no, s, self.seats[s].character, player_shot, f)
+                                       self.round_no, s, self.seats[s].character, player_shot, f,
+                                       attempt=self.attempt, last_retained_decision=self.retained)
                     for s in SIDES}
         replies = await asyncio.gather(*(self.players[s].ask(messages[s], self.cfg.answer_timeout_s) for s in SIDES))
         answers = dict(zip(SIDES, replies))
@@ -265,7 +293,7 @@ class _Game:
                 self._show("frame", self.emu.frame_count, self.emu.frame_png(), i, holding)
         self.tape.write_state(d, self.emu.save_state())  # before the record, so a record never lacks its state
         self.tape.append({
-            "type": "decision", "decision": d, "round": self.round_no, "frame_start": frame_start, "facts": f.to_json(),
+            "type": "decision", "decision": d, "attempt": self.attempt, "round": self.round_no, "frame_start": frame_start, "facts": f.to_json(),
             "screenshot": shot, "screenshot_sha1": hashlib.sha1(png).hexdigest(), "wall_asked": wall_asked,
             "answers": {s: _answer_record(a) for s, a in answers.items()}, "applied": applied,
             "frame_hashes": hashes, "wall_done": _wall_ms(),
@@ -274,16 +302,37 @@ class _Game:
         return None
 
     def _player_screenshot(self, d: int, png: bytes) -> Path:
-        """The copy of the screenshot the players are given: in a folder beside the tape that holds only this game's
-        screenshots, so the path a player gets never leads into the tape (records.jsonl, logs/). The tape keeps its
-        own copy in frames/; nothing reads this folder back."""
-        path = shots_dir(self.dir) / f"{d:06d}.png"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(png)
+        """The copy of the screenshot the players are given: in a folder that holds only this game's screenshots,
+        outside the tape (under the shots root when one is configured), so the path a player gets never leads into
+        the tape (records.jsonl, logs/). Folders are 755 and files 644, owned by the referee's user: players can read
+        them but not change them. The tape keeps its own copy in frames/; nothing reads this folder back."""
+        folder = shots_dir(self.dir, self.cfg.shots_root)
+        _make_readable_dirs(folder, self.cfg.shots_root)
+        path = folder / f"{d:06d}.png"
+        tmp = folder / f".{d:06d}.png.tmp"
+        tmp.write_bytes(png)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)  # a player never sees a half-written file
         return path
 
-    def _down(self, d: int, down: dict[str, str], answers: dict[str, Answer]) -> GameResult:
-        """Roll back to the last decision before the down side's run of failures, and pause."""
+    def _void_shots(self, after: int) -> None:
+        """Delete the players' screenshots of voided decisions (numbers above after)."""
+        folder = shots_dir(self.dir, self.cfg.shots_root)
+        for p in folder.glob("*.png") if folder.is_dir() else ():
+            if p.stem.isdigit() and int(p.stem) > after:
+                p.unlink()
+
+    def _cleanup(self, seat: Seat) -> list[str] | None:
+        user = player_run_as(seat.spec, self.cfg)
+        return run_as_cleanup(user, "{pgid}") if user else None
+
+    def _lost(self) -> dict[str, str]:
+        """The players whose process has gone (exit or closed stdout), as {side: reason}."""
+        return {s: f"{s} down: {p.exit_reason or 'exit'}" for s, p in self.players.items() if not p.alive}
+
+    def _down(self, d: int, down: dict[str, str], answers: dict[str, Answer] | None = None) -> GameResult:
+        """Roll back to the last decision before the down side's run of failures, and pause. d is the decision that
+        found the player down (or the last completed one, when its process was lost between decisions)."""
         k = min(d - self.failures[s] for s in down)
         reason = "; ".join(down.values())
         self.tape.append({"type": "rollback", "to_decision": k, "reason": reason})
@@ -292,13 +341,22 @@ class _Game:
             raise FileNotFoundError(f"{self.dir}: no saved state for decision {k} to roll back to")
         self.emu.load_state(state)
         self.d = k
-        return self._pause(reason, ",".join(down), decision=d, answers={s: _answer_record(a) for s, a in answers.items()})
+        self._void_shots(k)
+        detail = {"decision": d}
+        if answers is not None:
+            detail["answers"] = {s: _answer_record(a) for s, a in answers.items()}
+        return self._pause(reason, ",".join(down), **detail)
 
     def _pause(self, reason: str, player: str | None, **detail) -> GameResult:
         self.tape.append({"type": "pause", "reason": reason, "player": player, **detail})
         return GameResult(self.spec.game_id, "paused", None, list(self.rounds.won), self.d, reason, player)
 
     async def _finish(self) -> GameResult:
+        """Score the game, unless a player was lost after its last answer: then it is down like any other."""
+        await asyncio.sleep(SCORING_SETTLE_S)
+        lost = self._lost()
+        if lost:
+            return self._down(self.d, lost)
         winner = self.rounds.winner
         await asyncio.gather(*(p.notify(protocol.game_over(self.spec.game_id, winner)) for p in self.players.values()))
         result = GameResult(self.spec.game_id, "complete", winner, list(self.rounds.won), self.d, None, None)

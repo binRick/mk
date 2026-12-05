@@ -1,4 +1,5 @@
 """Load mk.toml into a frozen Config."""
+import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,7 +42,8 @@ class Config:
 
 
 def load_config(path: Path | None = None) -> Config:
-    """Load mk.toml; defaults to the one at the repo root. Relative paths resolve against its directory."""
+    """Load mk.toml; defaults to the one at the repo root. Relative paths resolve against its directory.
+    MK_SHOTS_ROOT, when set, replaces [dirs] shots (an empty value: screenshots beside each tape)."""
     path = (path or Path(__file__).resolve().parent.parent / "mk.toml").resolve()
     d = tomllib.loads(path.read_text())
     root = path.parent
@@ -73,5 +75,5 @@ def load_config(path: Path | None = None) -> Config:
         video_width=d["video"]["width"],
         video_height=d["video"]["height"],
         start_states_dir=rel(dirs["start_states"]) if dirs.get("start_states") else None,
-        shots_root=rel(dirs["shots"]) if dirs.get("shots") else None,
+        shots_root=rel(shots) if (shots := os.environ.get("MK_SHOTS_ROOT", dirs.get("shots", ""))) else None,
     )

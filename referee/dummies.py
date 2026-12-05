@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--kind", required=True, choices=DUMMY_KINDS)
     ap.add_argument("--seed", type=int, default=0, help="random: RNG seed")
     ap.add_argument("--seconds", type=float, default=25.0, help="slow: seconds to sleep before each reply")
-    ap.add_argument("--at", type=int, default=1, help="crash: decision number to exit on")
+    ap.add_argument("--at", type=int, default=1, help="crash: decision number to exit on; quit: to exit after")
     ap.add_argument("--n", type=int, default=None, help="broken: decisions to break (default: all)")
     ap.add_argument("--tape", help="tape: game folder to replay")
     ap.add_argument("--side", choices=("P1", "P2"), help="tape: which side to replay")
@@ -76,6 +76,9 @@ def main(argv: list[str] | None = None) -> None:
             send("{this is not json")
         elif args.kind == "crash" and n == args.at:
             sys.exit(3)
+        elif args.kind == "quit" and n == args.at:  # answers, then exits
+            send(idle(n, frames))
+            sys.exit(0)
         elif args.kind == "flood":  # thousands of replies to an expired decision and 1 MB of stderr, then a reply
             sys.stdout.write((json.dumps({"decision": n - 1, "say": "x" * 200}) + "\n") * 5000)
             sys.stderr.write(("y" * 1023 + "\n") * 1024)

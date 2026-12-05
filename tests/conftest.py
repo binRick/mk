@@ -1,4 +1,5 @@
 import dataclasses
+import os
 import shutil
 from pathlib import Path
 
@@ -51,6 +52,9 @@ def cfg_with_bad_core_sha1(cfg):
 
 
 def pytest_configure(config):
+    # Tests, and the referee commands they start, keep the players' screenshots beside each tape (in tmp folders),
+    # never in the shared shots root of mk.toml.
+    os.environ["MK_SHOTS_ROOT"] = ""
     config.addinivalue_line("markers", "rom: needs the ROM and the libretro core")
     config.addinivalue_line("markers", "video: needs Chrome and ffmpeg")
 

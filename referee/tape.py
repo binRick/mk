@@ -23,10 +23,13 @@ def _write_atomic(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def shots_dir(game_dir: Path) -> Path:
-    """Where the screenshots sent to the players go: a sibling of the game folder that holds only PNGs. It is not
-    part of the tape (the tape has its own copy in frames/), and replay never reads it."""
+def shots_dir(game_dir: Path, root: Path | None = None) -> Path:
+    """Where the screenshots sent to the players go: <root>/<match folder>/<game folder>/ under a shots root, or
+    without one a sibling of the game folder. It holds only PNGs, is not part of the tape (the tape has its own
+    copy in frames/), and replay never reads it."""
     game_dir = Path(game_dir)
+    if root is not None:
+        return Path(root) / game_dir.parent.name / game_dir.name
     return game_dir.parent / f"{game_dir.name}.shots"
 
 
@@ -38,6 +41,7 @@ class TapeWriter:
         (self.dir / "frames").mkdir(parents=True, exist_ok=True)
         (self.dir / "states").mkdir(exist_ok=True)
         if not (self.dir / "meta.json").exists():  # reopening a tape (resume) keeps the original meta
+            os.chmod(self.dir, 0o700)  # tapes are the operator's only: they hold both players' sentences
             if start_state is not None:
                 self.write_start_state(start_state)
             _write_atomic(self.dir / "meta.json", _dumps(meta).encode())

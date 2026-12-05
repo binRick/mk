@@ -134,6 +134,7 @@ async def run_match(cfg: Config, match_dir: Path, state: MatchState, screen: Scr
     Pass emu to reuse an emulator (a process may hold only one); otherwise one is made and closed here."""
     match_dir = Path(match_dir)
     state.save(match_dir)
+    os.chmod(match_dir, 0o700)  # the match folder holds the tapes: the operator's only
     own = emu is None
     emu = emu or Emulator(cfg)
     try:
