@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from referee import protocol
-from referee.player import (DISCARDED_MAX, MAX_LINE_BYTES, Answer, PlayerDown, PlayerProcess, player_command,
+from referee.player import (DISCARDED_MAX, KEEP_MAX, MAX_LINE_BYTES, Answer, PlayerDown, PlayerProcess, player_command,
                             player_run_as, run_as_cleanup)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -270,6 +270,78 @@ async def test_say_is_checked_as_sent(start):
     p = await start(py("print(json.dumps({'decision': n, 'frames': [[]] * 12, 'say': 'Block.\\r'}))"))
     a = await p.ask(decide(1), 20)
     assert a.status == "broken" and a.error == "say:line_break"
+
+
+# --- sign-off round 1 ---
+
+LONE_SURROGATE = "\\" + "ud800"  # the six characters of a JSON escape for a lone high surrogate
+
+
+@pytest.mark.parametrize("reply, reason", [
+    ("{'decision': n, 'frames': [['HP', '" + LONE_SURROGATE + "']] * 12, 'say': 'x.'}", "frames:unknown:" + LONE_SURROGATE),
+    ("{'decision': n, 'error': '" + LONE_SURROGATE + "'}", "error:" + LONE_SURROGATE),
+    ("{'decision': n, 'error': ['" + LONE_SURROGATE + "']}", 'error:["' + LONE_SURROGATE + '"]'),
+])
+async def test_lone_surrogates_give_recordable_reasons(start, reply, reason):
+    # json.loads turns the escape into a lone surrogate; the reason must still encode as UTF-8
+    p = await start(py(f"sys.stdout.write(json.dumps({reply}).replace('\\\\\\\\', '\\\\') + '\\n')"))
+    a = await p.ask(decide(1), 20)
+    assert a.status == "broken" and a.error == reason
+    a.error.encode("utf-8")
+
+
+@pytest.mark.parametrize("line", [
+    '{"decision": 1, "frames": [[]], "say": "x.", "pad": NaN}',
+    '{"decision": 1, "frames": [[]], "say": "x.", "pad": Infinity}',
+    '{"decision": 1, "frames": [[]], "say": "x.", "pad": -Infinity}',
+    '{"decision": 1, "pad": ' + "[" * 30000 + "]" * 30000 + "}",  # deeper than the parser goes, under 64 KiB
+])
+async def test_non_standard_or_too_deep_json_is_broken(start, line):
+    p = await start(py(f"print({line!r})"))
+    a = await p.ask(decide(1), 20)
+    assert a.status == "broken" and a.error == "json"
+
+
+async def test_an_over_long_line_is_timed_by_its_line_feed(start):
+    """An over-long line still unfinished at the deadline is late; finished in time, it is broken, timed by its LF."""
+    script = (f"sys.stdout.write('x' * {MAX_LINE_BYTES + 10}); sys.stdout.flush(); import time; time.sleep(1.5)\n"
+              "    sys.stdout.write('\\n')")
+    late = await (await start(py(script), "late")).ask(decide(1), 1.0)
+    assert late.status == "late"
+    broken = await (await start(py(script), "broken")).ask(decide(1), 5.0)
+    assert broken.status == "broken" and broken.error == "line_too_long" and broken.seconds > 1.4
+
+
+async def test_an_over_long_reply_to_an_earlier_decision_is_stale(start):
+    p = await start(py(
+        f"print(json.dumps({{'decision': n - 1, 'pad': 'x' * {MAX_LINE_BYTES}}}))\n"
+        "    print(json.dumps({'decision': n, 'frames': [[]] * 12, 'say': 'Fine.'}))"))
+    a = await p.ask(decide(5), 20)
+    assert a.status == "ok" and a.discarded == ["<line too long>"]
+
+
+async def test_the_answer_is_never_dropped_behind_stale_lines(start):
+    p = await start(py(
+        f"sys.stdout.write((json.dumps({{'decision': 0}}) + '\\n') * {KEEP_MAX * 20})\n"
+        "    print(json.dumps({'decision': n, 'frames': [[]] * 12, 'say': 'Here.'}))"))
+    a = await p.ask(decide(3), 20)
+    assert a.status == "ok" and a.reply.say == "Here." and len(a.discarded) <= DISCARDED_MAX
+
+
+async def test_stdout_eof_is_down_at_once(start):
+    p = await start([sys.executable, "-c", "import os, sys, time; sys.stdin.readline(); sys.stdin.readline(); "
+                                           "os.close(1); time.sleep(30)"])
+    await asyncio.sleep(0.1)
+    t0 = time.monotonic()
+    a = await p.ask(decide(1), 20)
+    assert a.status == "down" and a.error == "stdout_closed" and time.monotonic() - t0 < 0.8 and not p.alive
+
+
+async def test_a_failed_write_to_a_live_player_is_down(start):
+    p = await start([sys.executable, "-c", "import os, sys, time; sys.stdin.readline(); os.close(0); time.sleep(30)"])
+    await asyncio.sleep(0.3)
+    a = await p.ask(decide(1), 20)
+    assert a.status == "down" and a.error == "stdin_closed" and not p.alive
 
 
 # --- timing (audit finding 7) ---

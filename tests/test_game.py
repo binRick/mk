@@ -313,6 +313,20 @@ async def test_resumed_stuck_game_gets_a_fresh_frame_budget(emu, cfg, tmp_path, 
     assert done.status == "complete" and done.winner is None  # the tied time-out, reached across the resumes
 
 
+async def test_lone_surrogates_in_replies_are_recorded_not_fatal(emu, cfg, tmp_path):
+    """Decision 1: a lone surrogate as a button name; decision 2: as an error value (the pause path: P2 is down at
+    decision 2, so P1's answer goes into the pause record). The tape stays valid UTF-8 JSON."""
+    r = await run_game(emu, spec("dummy:surrogate", "dummy:crash:2", cfg), cfg, tmp_path)
+    assert r.status == "paused" and r.paused_player == "P2"
+    data = (tmp_path / "records.jsonl").read_bytes()
+    data.decode("utf-8")
+    d1 = effective_decisions(tmp_path)[0]["answers"]["P1"]
+    assert d1["status"] == "broken" and d1["reason"].startswith("frames:unknown:")
+    pause = records(tmp_path)[-1]
+    assert pause["type"] == "pause" and pause["answers"]["P1"]["reason"].startswith("error:")
+    assert all(r["answers"]["P1"]["reason"].encode() for r in (effective_decisions(tmp_path)[0], pause))
+
+
 class RecordingScreen:
     def __init__(self):
         self.calls = []

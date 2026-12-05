@@ -1,4 +1,5 @@
 """Game button names, their joypad masks, and reply validation."""
+import json
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -15,6 +16,25 @@ BUTTON_BITS = {
     "up": 1 << JOYPAD_UP, "down": 1 << JOYPAD_DOWN, "left": 1 << JOYPAD_LEFT, "right": 1 << JOYPAD_RIGHT,
     "HP": 1 << JOYPAD_Y, "LP": 1 << JOYPAD_B, "HK": 1 << JOYPAD_X, "LK": 1 << JOYPAD_A, "BL": 1 << JOYPAD_L,
 }
+
+
+def safe_text(s: str) -> str:
+    """s with anything UTF-8 can't encode (a lone surrogate from a JSON escape) written as a backslash escape, so a
+    diagnostic that quotes a player can always be recorded."""
+    return s.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _no_constant(name: str):
+    raise ValueError(f"non-standard JSON constant {name}")
+
+
+def strict_loads(text: str):
+    """json.loads, refusing NaN, Infinity and -Infinity. Raises ValueError for anything that is not strict JSON,
+    including nesting too deep to parse."""
+    try:
+        return json.loads(text, parse_constant=_no_constant)
+    except RecursionError as e:
+        raise ValueError("JSON nested too deeply") from e
 
 
 def to_mask(buttons: Iterable[str]) -> int:
@@ -88,7 +108,7 @@ def validate_reply(raw: Any, expected_decision: int, n_frames: int = 12, say_max
             return None, "shape"
         for b in entry:
             if b not in BUTTON_BITS:
-                return None, f"frames:unknown:{b}"
+                return None, f"frames:unknown:{safe_text(b)}"
         held = frozenset(entry)
         if {"left", "right"} <= held or {"up", "down"} <= held:
             return None, "frames:opposite"

@@ -1,15 +1,18 @@
 """Player processes: start one, ask it for decisions, and survive whatever it does.
 
 Timing (RULES.md section 2): each ask records its dispatch time just before the decide message is written, and a reader
-thread per player records the time each complete stdout line was received, both on the monotonic clock. Late or not
-is judged from those two times, so a busy event loop (the other player's output, the tape, the screen) never makes an
-answer late. Stdout lines are capped at MAX_LINE_BYTES and the unread backlog at INBOX_MAX lines; log writes go to a
-background writer thread.
+thread per player records the time each complete stdout line was received (its LF), both on the monotonic clock. Late
+or not is judged from those two times, so a busy event loop (the other player's output, the tape, the screen) never
+makes an answer late. The reader thread also parses each line and sorts it: the first line that can answer the pending
+decision is always passed on; other lines are kept up to KEEP_MAX per decision and otherwise only counted, so memory
+stays bounded without ever losing an answer. A line over MAX_LINE_BYTES keeps only its start (enough to see an early
+"decision" number) and is timed by its LF like any other. Log writes go to a background writer thread.
 """
 import asyncio
 import json
 import os
 import queue
+import re
 import select
 import shlex
 import signal
@@ -21,15 +24,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from referee.buttons import Reply, validate_reply
+from referee.buttons import Reply, safe_text, strict_loads, validate_reply
 from referee.config import Config
 
 DOWN_ERRORS = frozenset({"usage_limit", "auth", "unavailable"})
 DUMMY_ARG = {"random": "--seed", "slow": "--seconds", "crash": "--at", "quit": "--at", "broken": "--n"}
-DUMMY_KINDS = ("idle", "random", "slow", "broken", "crash", "quit", "noisy", "flood", "down", "tape")
+DUMMY_KINDS = ("idle", "random", "slow", "broken", "crash", "quit", "noisy", "flood", "surrogate", "down", "tape")
 MAX_LINE_BYTES = 64 * 1024  # longest stdout line, not counting its LF; a longer line is broken
 READ_CHUNK = 64 * 1024
-INBOX_MAX = 2000  # received stdout lines not yet looked at; past this, lines are dropped (and counted)
+KEEP_MAX = 200  # lines per decision that can't answer it, passed on for the record; the rest are only counted
 DISCARDED_MAX = 20  # discarded lines kept with an answer (the rest are only counted in the log)
 LOG_SNIPPET = 500  # characters of a stray stdout line copied into the log
 LOG_BACKLOG_MAX = 64 * 1024 * 1024  # bytes waiting for the log writer; past this, log output is dropped
@@ -37,7 +40,7 @@ WRITE_TIMEOUT_S = 5.0  # a notify() that can't get into the pipe in this time is
 STOP_WAIT_S = 2.0  # stop(): grace after bye, then after SIGTERM to the group, before SIGKILL
 EXIT_POLL_S = 0.05  # how often the player's exit status is checked
 PIPE_WAIT_S = 2.0  # stop(): how long the pipe readers get to finish once the group is dead
-STDOUT_CLOSED_GRACE_S = 1.0  # stdout closed: time the process gets to exit (down "exit:N") before "stdout_closed"
+REASON_SETTLE_S = 0.3  # a down answer waits this long for an exit code to name the reason (it is down already)
 CLEANUP_TIMEOUT_S = 10.0
 SELECT_S = 0.2
 
@@ -176,10 +179,14 @@ class PlayerProcess:
         self._tasks: list[asyncio.Task] = []
         self._threads: list[threading.Thread] = []
         self._closing = threading.Event()
-        self._inbox: deque = deque()  # (line bytes | None for too long, receipt time) | ("eof", time)
+        self._inbox: deque = deque()  # ("line", text, parsed, problem, n, received) | ("eof", received)
         self._inbox_lock = threading.Lock()
         self._wake_pending = False
         self._dropped = 0
+        self._window: int | None = None  # the decision the reader thread is sorting lines for
+        self._kept = 0  # lines kept in this window that can't answer it
+        self._answered_for: int | None = None  # the decision the reader thread has passed an answer for
+        self._eof = False
         self._current: int | None = None
         self._dispatched = 0.0  # monotonic dispatch time of the current decision
         self._pending: asyncio.Future | None = None
@@ -194,14 +201,16 @@ class PlayerProcess:
 
     @property
     def alive(self) -> bool:
-        return self._proc is not None and self._exit_reason is None and self._proc.returncode is None
+        return self._proc is not None and self.exit_reason is None
 
     @property
     def exit_reason(self) -> str | None:
-        """Why the player is down ("exit:N", "stdout_closed", ...), or None while it runs."""
-        if self._exit_reason is None and self._proc is not None and self._proc.returncode is not None:
+        """Why the player is down ("exit:N", "stdout_closed", "stdin_closed"), or None while it runs."""
+        if self._exit_reason is not None:
+            return self._exit_reason
+        if self._proc is not None and self._proc.returncode is not None:
             return f"exit:{self._proc.returncode}"
-        return self._exit_reason
+        return "stdout_closed" if self._eof else None
 
     async def start(self, hello: dict, grace_s: float = 2.0) -> None:
         """Start the process and send hello. Raises PlayerDown if it can't start or exits within grace_s."""
@@ -228,11 +237,14 @@ class PlayerProcess:
         for t in self._threads:
             t.start()
         self._tasks = [asyncio.create_task(self._watch_exit())]
-        await self._send(hello)
+        sent = await self._send(hello)
         try:
             code = await asyncio.wait_for(self._exited(), grace_s)
         except TimeoutError:
-            return
+            if sent:
+                return
+            await self.stop()
+            raise PlayerDown("stdin_closed") from None  # alive, but hello could not be written
         await self.stop()
         raise PlayerDown(f"exit:{code}")
 
@@ -255,21 +267,28 @@ class PlayerProcess:
             self._drain()  # lines the reader thread has already received count by their receipt time
             if pending.done() and not pending.cancelled():
                 got = pending.result()
-        except (BrokenPipeError, ConnectionResetError):
+        except OSError:  # the decide message could not be written: down, like a closed stdout
+            if self._proc.returncode is None and not self._eof:
+                self._down("stdin_closed")
             got = _EXITED
         finally:
             self._current = self._pending = None
         if got is _EXITED:
-            return self._answer("down", None, None, self.exit_reason or "exit", time.monotonic() - dispatched,
-                                dispatched, None)
+            seconds = time.monotonic() - dispatched
+            if self._proc.returncode is None:  # down already; a moment for the exit code to name the reason
+                try:
+                    await asyncio.wait_for(self._exited(), REASON_SETTLE_S)
+                except TimeoutError:
+                    pass
+            return self._answer("down", None, None, self.exit_reason or "exit", seconds, dispatched, None)
         if got is None:
             return self._answer("late", None, None, None, timeout_s, dispatched, None)
         text, parsed, problem, received = got
         if received < dispatched:  # cannot answer a message it had not been sent (_on_line already drops these)
-            self._discard(text if text is not None else "<line too long>")
+            self._discard(_shown(text))
             return self._answer("late", None, None, None, timeout_s, dispatched, None)
-        if received > deadline:  # received after the deadline: late, and the line is logged and ignored
-            self._discard(text if text is not None else "<line too long>")
+        if received > deadline:  # its LF came after the deadline: late, and the line is logged and ignored
+            self._discard(_shown(text))
             return self._answer("late", None, None, None, timeout_s, dispatched, None)
         return self._judge(text, parsed, problem, decision, dispatched, received)
 
@@ -315,7 +334,7 @@ class PlayerProcess:
         self._drain()
         self._exit_reason = self._exit_reason or f"exit:{self._proc.returncode}"
         if self._dropped:
-            self._note(f"{self._dropped} stdout lines dropped (backlog over {INBOX_MAX})")
+            self._note(f"{self._dropped} stdout lines dropped (over {KEEP_MAX} that could not answer a decision)")
         if self._log:
             self._log.close()
 
@@ -337,7 +356,8 @@ class PlayerProcess:
             err = parsed["error"]
             if isinstance(err, str) and err in DOWN_ERRORS:
                 return self._answer("down", None, text, err, seconds, dispatched, received)
-            return self._answer("broken", None, text, f"error:{err}", seconds, dispatched, received)
+            shown = safe_text(err) if isinstance(err, str) else json.dumps(err)  # json.dumps escapes surrogates
+            return self._answer("broken", None, text, f"error:{shown}", seconds, dispatched, received)
         reply, reason = validate_reply(parsed, decision, self.frames_per_decision, self.say_max_chars)
         if reply is None:
             return self._answer("broken", None, text, reason, seconds, dispatched, received)
@@ -351,17 +371,20 @@ class PlayerProcess:
         self._proc.stdin.write((json.dumps(message) + "\n").encode())
         await self._proc.stdin.drain()
 
-    async def _send(self, message: dict) -> None:
+    async def _send(self, message: dict) -> bool:
+        """Write a message that needs no reply. Returns False if it could not be written."""
         if self._proc is None or self._proc.stdin.is_closing():
-            return
+            return False
         try:
             await asyncio.wait_for(self._write(message), WRITE_TIMEOUT_S)
+            return True
         except (OSError, TimeoutError) as e:
             self._note(f"could not send {message.get('type')!r}: {type(e).__name__}")
+            return False
 
     def _note(self, text: str) -> None:
         if self._log:
-            self._log.write(f"\n[referee] {text}\n".encode())
+            self._log.write(f"\n[referee] {text}\n".encode("utf-8", "backslashreplace"))
 
     def _resolve(self, value) -> None:
         if self._pending is not None and not self._pending.done():
@@ -375,7 +398,7 @@ class PlayerProcess:
     # Reader thread -> event loop. The thread only splits and timestamps lines; the loop looks at them in _drain.
 
     def _read_stdout(self, fd: int) -> None:
-        buf, overlong = bytearray(), False
+        buf, head = bytearray(), None  # head: the kept start of a line over MAX_LINE_BYTES, until its LF
         try:
             while not self._closing.is_set():
                 if not select.select([fd], [], [], SELECT_S)[0]:
@@ -385,29 +408,27 @@ class PlayerProcess:
                     break
                 now = time.monotonic()
                 *parts, rest = chunk.split(b"\n")
-                lines = []
-                for part in parts:
-                    if overlong:
-                        overlong = False  # the end of a line already reported as too long
+                for part in parts:  # each part ends at an LF: a complete line, received now
+                    if head is not None:
+                        item = _classify(head, overlong=True)
                     elif len(buf) + len(part) > MAX_LINE_BYTES:
-                        lines.append((None, now))
+                        item = _classify(bytes(buf + part[: MAX_LINE_BYTES + 1 - len(buf)]), overlong=True)
                     else:
-                        lines.append((bytes(buf + part), now))
+                        item = _classify(bytes(buf + part), overlong=False)
                     buf.clear()
-                if not overlong:
-                    if len(buf) + len(rest) > MAX_LINE_BYTES:
-                        lines.append((None, now))  # too long already: broken as of now, the rest is skipped
-                        overlong = True
+                    head = None
+                    self._offer(item, now)
+                if head is None:
+                    if len(buf) + len(rest) > MAX_LINE_BYTES:  # too long: keep its start, skip the rest to the LF
+                        head = bytes(buf + rest[: MAX_LINE_BYTES + 1 - len(buf)])
                         buf.clear()
                     else:
                         buf += rest
-                if lines:
-                    self._post(lines)
         except OSError:
             pass
         finally:
             os.close(fd)
-            self._post([("eof", time.monotonic())])
+            self._post(("eof", time.monotonic()))
 
     def _read_stderr(self, fd: int) -> None:
         try:
@@ -423,13 +444,28 @@ class PlayerProcess:
         finally:
             os.close(fd)
 
-    def _post(self, items: list) -> None:
+    def _offer(self, item: tuple, received: float) -> None:
+        """Reader thread: pass on the first line that can answer the pending decision, always; keep up to KEEP_MAX
+        other lines per decision for the record and count the rest."""
+        text, parsed, problem, n = item
+        current, dispatched = self._current, self._dispatched  # dispatched is set before current
+        if current != self._window:
+            self._window, self._kept = current, 0
+        can_answer = (current is not None and received >= dispatched and self._answered_for != current
+                      and not (_is_int(n) and n < current))
+        if can_answer:
+            self._answered_for = current
+        elif self._kept < KEEP_MAX:
+            self._kept += 1
+        else:
+            with self._inbox_lock:
+                self._dropped += 1
+            return
+        self._post(("line", text, parsed, problem, n, received))
+
+    def _post(self, item: tuple) -> None:
         with self._inbox_lock:
-            for item in items:
-                if item[0] != "eof" and len(self._inbox) >= INBOX_MAX:
-                    self._dropped += 1
-                else:
-                    self._inbox.append(item)
+            self._inbox.append(item)
             if self._wake_pending:
                 return
             self._wake_pending = True
@@ -443,44 +479,27 @@ class PlayerProcess:
             items = list(self._inbox)
             self._inbox.clear()
             self._wake_pending = False
-        for line, received in items:
-            if line == "eof":
-                if not self._stopped:
-                    self._tasks.append(self._loop.create_task(self._stdout_closed()))
+        for item in items:
+            if item[0] == "eof":
+                if not self._eof:
+                    self._eof = True  # stdout closed: down at once (exit_reason says why)
+                    self._note("stdout closed: player down")
+                self._resolve(_EXITED)
             else:
-                self._on_line(line, received)
+                self._on_line(*item[1:])
 
-    def _on_line(self, line: bytes | None, received: float) -> None:
+    def _on_line(self, text: str | None, parsed, problem: str | None, n, received: float) -> None:
         """A complete stdout line. While a decision is pending, a reply to an earlier decision is discarded and any
         other line answers the pending decision (to be judged). With nothing pending, every line is discarded."""
-        if line is None:
-            text, parsed, problem = None, _NOT_JSON, "line_too_long"
-        else:
-            try:
-                text, problem = line.decode("utf-8"), None
-            except UnicodeDecodeError:
-                text, problem = line.decode("utf-8", errors="replace"), "utf8"
-            try:
-                parsed = json.loads(text) if problem is None else _NOT_JSON
-            except ValueError:
-                parsed = _NOT_JSON
         if self._pending is None or self._pending.done() or received < self._dispatched:
-            self._discard(text if text is not None else "<line too long>")  # nothing waits, or read before dispatch
+            self._discard(_shown(text))  # nothing waits, or read before dispatch
             return
-        n = parsed.get("decision") if isinstance(parsed, dict) else None
-        if _is_int(n) and n < self._current:  # a reply to an expired request
-            self._discard(text)
+        if _is_int(n) and n < self._current:  # a reply to an expired request (an over-long one too)
+            self._discard(_shown(text))
             return
         if parsed is _NOT_JSON and problem is None:
             self._note(f"not JSON: {text[:LOG_SNIPPET]}")
         self._resolve((text, parsed, problem, received))
-
-    async def _stdout_closed(self) -> None:
-        """Stdout closed: the player is down. If its process exits soon, the reason is its exit."""
-        try:
-            await asyncio.wait_for(self._exited(), STDOUT_CLOSED_GRACE_S)
-        except TimeoutError:
-            self._down("stdout_closed")
 
     async def _watch_exit(self) -> None:
         """The player's own process exiting makes it down, even if its children still hold the pipes."""
@@ -519,6 +538,31 @@ class PlayerProcess:
         end = time.monotonic() + timeout
         for t in self._threads:
             t.join(max(0.0, end - time.monotonic()))
+
+
+_EARLY_DECISION = re.compile(rb'\A\s*\{\s*"decision"\s*:\s*(-?\d{1,18})(?!\d)')
+
+
+def _shown(text: str | None) -> str:
+    return "<line too long>" if text is None else text
+
+
+def _classify(data: bytes, overlong: bool) -> tuple:
+    """(text, parsed, problem, decision number or None) of one stdout line, in the reader thread. An over-long line
+    (data is its start) has no text; its decision number is known only if it starts with {"decision": <n>."""
+    if overlong:
+        m = _EARLY_DECISION.match(data)
+        return None, _NOT_JSON, "line_too_long", int(m.group(1)) if m else None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("utf-8", errors="replace"), _NOT_JSON, "utf8", None
+    try:
+        parsed = strict_loads(text)
+    except ValueError:
+        return text, _NOT_JSON, None, None
+    n = parsed.get("decision") if isinstance(parsed, dict) else None
+    return text, parsed, None, n
 
 
 class _NotJson:

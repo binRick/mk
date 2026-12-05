@@ -84,6 +84,9 @@ def main(argv: list[str] | None = None) -> None:
             sys.stderr.write(("y" * 1023 + "\n") * 1024)
             sys.stderr.flush()
             send(idle(n, frames))
+        elif args.kind == "surrogate":  # lone-surrogate JSON escapes in a button name, then in an error value
+            bad = chr(0xD800)  # json.dumps writes it as an escape
+            send({"decision": n, "frames": [[bad]] * frames, "say": "x."} if n % 2 else {"decision": n, "error": bad})
         elif args.kind == "noisy":
             send("NOISY DUMMY v1 -- not a reply")
             sys.stderr.write(("x" * 1023 + "\n") * 1024)

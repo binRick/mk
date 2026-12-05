@@ -10,7 +10,8 @@ SIDES = ("P1", "P2")
 
 
 def _dumps(obj) -> str:
-    return json.dumps(obj, ensure_ascii=False)
+    """JSON that always encodes as UTF-8: a lone surrogate in any string becomes a JSON escape (\\udXXX)."""
+    return json.dumps(obj, ensure_ascii=False).encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
@@ -134,7 +135,7 @@ class TapeReader:
 # unknown button name) and is blanked in training copies.
 _FIXED_REASONS = frozenset({
     "json", "utf8", "line_too_long", "shape", "decision:mismatch", "frames:count", "frames:opposite", "say:empty",
-    "say:too_long", "say:utf8", "say:line_break", "say:multi_sentence", "late", "usage_limit", "auth", "unavailable", "not_running", "exit", "stdout_closed",
+    "say:too_long", "say:utf8", "say:line_break", "say:multi_sentence", "late", "usage_limit", "auth", "unavailable", "not_running", "exit", "stdout_closed", "stdin_closed",
 })
 _FIXED_REASON = re.compile(r"(exit:-?\d+|start:[A-Za-z]+)")
 # What a training copy keeps of a game folder. Everything else (logs/ with both players' stderr, stray files) stays out.
