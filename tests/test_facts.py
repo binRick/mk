@@ -12,7 +12,7 @@ def ram_with(**values) -> bytes:
     return bytes(ram)
 
 
-STATE = {"intro": 7, "live": 2, "decided": 5, "fade": 6, "game_over": 3}
+STATE = {"intro": 7, "live": 2, "decided": 5, "fade": 6, "game_over": 3, "no_contest": 11, "attract": 1}
 RESULT = {"undecided": 0, "p1_won": 1, "p2_won": 2, "finish_him": 3}
 
 
@@ -48,6 +48,10 @@ def test_read_facts_fields():
         ("fade", "undecided", (1, 1), Phase.ROUND_OVER),
         ("decided", "p1_won", (2, 1), Phase.GAME_OVER),
         ("game_over", "p1_won", (0, 0), Phase.GAME_OVER),
+        ("decided", "undecided", (0, 0), Phase.ROUND_OVER),  # DRAW: a time-out at equal, damaged health
+        ("no_contest", "undecided", (0, 0), Phase.GAME_OVER),  # time-out at full health: the game ends
+        ("no_contest", "undecided", (1, 0), Phase.GAME_OVER),
+        ("attract", "undecided", (0, 0), Phase.GAME_OVER),
     ],
 )
 def test_phase_rule(state, result, rounds, phase):

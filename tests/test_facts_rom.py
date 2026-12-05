@@ -82,6 +82,31 @@ def test_two_round_wins_is_game_over(emu, start_ss):
     assert read_facts(emu.ram()).phase == Phase.GAME_OVER
 
 
+@pytest.mark.parametrize("start", ["start_ss", "start_zs"])
+def test_tied_time_out_at_full_health_ends_the_game(emu, start, request):
+    """Both idle: the clock runs out at equal (full) health, the game shows GAME OVER and credits nobody. The phase
+    goes straight from fighting to game_over and stays there (round_state 11, then 1 for the title screens)."""
+    trace = phase_trace(emu, request.getfixturevalue(start), "4200:-|-")
+    first = trace.index(Phase.GAME_OVER)
+    assert 3300 < first < 3600 and trace[first - 1] == Phase.FIGHTING
+    assert set(trace[first:]) == {Phase.GAME_OVER}
+    f = read_facts(emu.ram())
+    assert f.p1.rounds_won == f.p2.rounds_won == 0
+
+
+def test_tied_time_out_at_equal_damaged_health_is_a_draw(emu, start_ss):
+    """One hit each (137-137), then idle: the round counts for nobody (DRAW) and the next round starts."""
+    script = FIGHT_READY + ";70:right|-;2:HP|-;40:-|-;50:-|left;2:-|HP;40:-|-"
+    f = read_facts(at(emu, start_ss, script))
+    assert f.p1.health == f.p2.health < MAX_HEALTH
+    trace = phase_trace(emu, emu.save_state(), "4000:-|-")
+    over = trace.index(Phase.ROUND_OVER)
+    assert Phase.INTRO in trace[over:] and Phase.FIGHTING in trace[trace.index(Phase.INTRO, over):]
+    assert Phase.GAME_OVER not in trace
+    f = read_facts(emu.ram())
+    assert f.p1.rounds_won == f.p2.rounds_won == 0
+
+
 def test_p2_round_win(emu, start_ss):
     mirrored = ROUND_WIN_P1.replace("right|-", "-|left").replace("HP|-", "-|HP")
     f = read_facts(at(emu, start_ss, FIGHT_READY + mirrored))

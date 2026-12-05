@@ -76,13 +76,18 @@ map = { "8" = "subzero", "10" = "scorpion" }
 
 # The phase has no single byte. read_facts derives it from these two plus the rounds won.
 # round_state: "intro" from the start of a round's intro until the game takes input; "live" while it does
-# (including FINISH HIM); "decided" from the KO, time-out or finishing blow; "fade" between rounds;
+# (including FINISH HIM); "decided" from the KO, time-out or finishing blow (also a time-out at equal, damaged
+# health: the game shows DRAW, credits nobody and starts the next round); "fade" between rounds;
 # "game_over" once the game has ended and the rounds won are reset.
+# "no_contest" (11): the clock ran out with both fighters at full health. The game ends there, with no winner: it
+# shows GAME OVER, then resets the rounds won and goes to "attract" (1, the title and demo screens). Seen from both
+# start states with both sides idle, in round 1 and in round 2 at 1-0 (frames 3484 -> 11, 3978 -> 1 from
+# start-scorpion-subzero; 3487 / 3981 from start-subzero-scorpion).
 [round_state]
 offset = 0x2ee4
 width = 2
 encoding = "bin"
-map = { "7" = "intro", "2" = "live", "5" = "decided", "6" = "fade", "3" = "game_over" }
+map = { "7" = "intro", "2" = "live", "5" = "decided", "6" = "fade", "3" = "game_over", "11" = "no_contest", "1" = "attract" }
 
 # round_result: who won the round, or "finish_him" while the loser is dizzy in the round that decides the game.
 [round_result]

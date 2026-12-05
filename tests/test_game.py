@@ -15,12 +15,22 @@ from referee.tape import TapeReader
 pytestmark = pytest.mark.rom
 
 
-def spec(p1: str, p2: str, cfg) -> GameSpec:
-    path = start_state_path(cfg, "scorpion", "subzero")
+def spec(p1: str, p2: str, cfg, chars=("scorpion", "subzero")) -> GameSpec:
+    path = start_state_path(cfg, *chars)
     if not path.exists():
         pytest.skip(f"{path.name} missing (make it with: uv run python -m referee boot)")
-    return GameSpec(game_id="test-game", set_no=1, game_no=1, p1=Seat("dummy-p1", p1, "scorpion"),
-                    p2=Seat("dummy-p2", p2, "subzero"), start_state=path, header_label="TEST", score=(0, 0))
+    return GameSpec(game_id="test-game", set_no=1, game_no=1, p1=Seat("dummy-p1", p1, chars[0]),
+                    p2=Seat("dummy-p2", p2, chars[1]), start_state=path, header_label="TEST", score=(0, 0))
+
+
+def rounds_consistent(decisions: list[dict]) -> bool:
+    """With no drawn rounds, the round being played is the rounds won so far plus one, except during FINISH HIM, when
+    the ROM has already credited the winning round."""
+    for d in decisions:
+        won = d["facts"]["p1"]["rounds_won"] + d["facts"]["p2"]["rounds_won"]
+        if d["round"] != won + (0 if d["facts"]["phase"] == "finish_him" else 1):
+            return False
+    return True
 
 
 def records(game_dir) -> list[dict]:
@@ -55,6 +65,34 @@ def test_random_vs_idle_completes(completed_game):
     assert r.rounds.count(r.winner) == 2 and r.paused_reason is None and r.paused_player is None
     assert TapeReader(game_dir).result()["winner"] == r.winner
     assert r.decisions == len(effective_decisions(game_dir)) > 0
+
+
+def test_round_number_counts_round_starts_and_holds_through_finish_him(completed_game):
+    r, game_dir = completed_game
+    decisions = effective_decisions(game_dir)
+    assert decisions[0]["round"] == 1 and max(d["round"] for d in decisions) == len(r.rounds)
+    finishing = [d for d in decisions if d["facts"]["phase"] == "finish_him"]
+    assert finishing and all(d["round"] == len(r.rounds) for d in finishing)
+    assert rounds_consistent(decisions)
+
+
+@pytest.mark.parametrize("chars", [("scorpion", "subzero"), ("subzero", "scorpion")])
+async def test_tied_time_out_ends_the_game_with_no_winner(emu, cfg, tmp_path, chars, monkeypatch):
+    """Both idle: the ROM ends the game at the time-out (GAME OVER, nobody credited). The referee asks while the
+    game is playable, then scores the game with no winner, well inside the stuck cap."""
+    from referee import protocol
+
+    sent = []
+    real = protocol.decide
+    monkeypatch.setattr(protocol, "decide", lambda *a: sent.append(real(*a)) or sent[-1])
+    r = await run_game(emu, spec("dummy:idle", "dummy:idle", cfg, chars), cfg, tmp_path)
+    assert r.status == "complete" and r.winner is None and r.rounds == []
+    assert TapeReader(tmp_path).result()["winner"] is None
+    decisions = effective_decisions(tmp_path)
+    assert decisions and all(d["facts"]["phase"] == "fighting" and d["round"] == 1 for d in decisions)
+    assert {m["round"] for m in sent} == {1}
+    frames = sum(s["frames"] for s in of_type(tmp_path, "skip")) + len(decisions) * cfg.frames_per_decision
+    assert frames < 5000 < game_mod.MAX_GAME_FRAMES
 
 
 def test_meta(completed_game, cfg):
@@ -183,6 +221,7 @@ async def test_resume_continues_numbering(emu, cfg, tmp_path):
     nums = [d["decision"] for d in effective_decisions(tmp_path)]
     assert nums == list(range(1, len(nums) + 1)) and len(nums) > 40 and r.decisions == len(nums)
     assert of_type(tmp_path, "resume") and (tmp_path / "meta.json").read_bytes() == meta
+    assert rounds_consistent(effective_decisions(tmp_path))  # the round number is carried across the resume
 
 
 async def test_fresh_run_refuses_an_existing_tape(emu, cfg, tmp_path):

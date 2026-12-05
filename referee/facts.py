@@ -44,6 +44,7 @@ REQUIRED_ENTRIES = (
 )  # fmt: skip
 ENCODINGS = ("bin", "bcd", "digits")
 ROUNDS_TO_WIN_GAME = 2
+GAME_ENDED_STATES = frozenset({"game_over", "no_contest", "attract"})  # round_state names: the game is over
 
 
 @dataclass(frozen=True)
@@ -127,13 +128,15 @@ def _phase(state: str, result: str, rounds: tuple[int, int]) -> Phase:
     - state "live": FINISH_HIM if round_result is "finish_him" (only in the round that decides the game),
       else FIGHTING
     - state "game_over" (the game has ended and reset the rounds won): GAME_OVER
+    - state "no_contest" (time ran out with both fighters at full health; the game ends with no winner) or
+      "attract" (the title and demo screens that follow it): GAME_OVER
     - anything else (a decided round, the fade between rounds, unknown values): GAME_OVER once a player has
       won 2 rounds, else ROUND_OVER"""
     if state == "intro":
         return Phase.INTRO
     if state == "live":
         return Phase.FINISH_HIM if result == "finish_him" else Phase.FIGHTING
-    if state == "game_over" or max(rounds) >= ROUNDS_TO_WIN_GAME:
+    if state in GAME_ENDED_STATES or max(rounds) >= ROUNDS_TO_WIN_GAME:
         return Phase.GAME_OVER
     return Phase.ROUND_OVER
 

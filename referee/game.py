@@ -126,6 +126,8 @@ class _Game:
         self.seats = {"P1": spec.p1, "P2": spec.p2}
         self.commands = {side: player_command(seat.spec, cfg) for side, seat in self.seats.items()}
         self.rounds = _Rounds()
+        self.round_no = 0  # the round being played: counts round starts (INTRO -> FIGHTING), drawn rounds too
+        self._intro_seen = False
         self.failures = dict.fromkeys(SIDES, 0)  # failed answers in a row, per side
         self.d = 0  # last completed decision
         self.first_frame = 0  # frame_count of the start state
@@ -172,6 +174,7 @@ class _Game:
             for r in records:
                 if r["type"] == "decision":
                     self.rounds.see(r["facts"]["p1"]["rounds_won"], r["facts"]["p2"]["rounds_won"])
+                    self.round_no = r.get("round", len(self.rounds.won) + 1)
             self.emu.load_state(reader.start_state())
             self.first_frame = self.emu.frame_count
             self.emu.load_state(state)
@@ -191,6 +194,7 @@ class _Game:
         while True:
             f = read_facts(self.emu.ram())
             self.rounds.see(f.p1.rounds_won, f.p2.rounds_won)
+            self._see_phase(f.phase)
             if f.phase == Phase.GAME_OVER:
                 return await self._finish()
             if self.emu.frame_count - self.first_frame >= MAX_GAME_FRAMES:
@@ -202,6 +206,15 @@ class _Game:
             if paused:
                 return paused
 
+    def _see_phase(self, phase: Phase) -> None:
+        """Count round starts: a round starts when the game takes input after an intro. A FINISH HIM, which follows
+        the fight with no intro, stays in the same round. A game with no intro before its first input is in round 1."""
+        if phase == Phase.INTRO:
+            self._intro_seen = True
+        elif accepts_input(phase) and (self._intro_seen or self.round_no == 0):
+            self.round_no += 1
+            self._intro_seen = False
+
     def _skip(self) -> None:
         """Run with no buttons while the game ignores input, then log that it did."""
         frame_start, hashes = self.emu.frame_count, []
@@ -210,6 +223,7 @@ class _Game:
             if self.screen:
                 self._show("skipped", self.emu.frame_count, self.emu.frame_png())
             phase = read_facts(self.emu.ram()).phase
+            self._see_phase(phase)
             if accepts_input(phase) or phase == Phase.GAME_OVER:
                 break
         self.tape.append({"type": "skip", "frame_start": frame_start, "frames": len(hashes), "frame_hashes": hashes})
@@ -223,7 +237,7 @@ class _Game:
         wall_asked = _wall_ms()
         self._show("asked", d, wall_asked)
         messages = {s: protocol.decide(d, self.spec.game_id, self.spec.set_no, self.spec.game_no,
-                                       len(self.rounds.won) + 1, s, self.seats[s].character, player_shot, f)
+                                       self.round_no, s, self.seats[s].character, player_shot, f)
                     for s in SIDES}
         replies = await asyncio.gather(*(self.players[s].ask(messages[s], self.cfg.answer_timeout_s) for s in SIDES))
         answers = dict(zip(SIDES, replies))
@@ -248,7 +262,7 @@ class _Game:
                 self._show("frame", self.emu.frame_count, self.emu.frame_png(), i, holding)
         self.tape.write_state(d, self.emu.save_state())  # before the record, so a record never lacks its state
         self.tape.append({
-            "type": "decision", "decision": d, "frame_start": frame_start, "facts": f.to_json(),
+            "type": "decision", "decision": d, "round": self.round_no, "frame_start": frame_start, "facts": f.to_json(),
             "screenshot": shot, "screenshot_sha1": hashlib.sha1(png).hexdigest(), "wall_asked": wall_asked,
             "answers": {s: _answer_record(a) for s, a in answers.items()}, "applied": applied,
             "frame_hashes": hashes, "wall_done": _wall_ms(),
